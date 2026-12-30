@@ -1,6 +1,6 @@
 import Head from 'next/head'
 import { useState } from 'react'
-import { ArrowLeft, Code2, Copy, Check } from 'lucide-react'
+import { ArrowLeft, Code2, Copy, Check, Github, Star } from 'lucide-react'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import s from '../lib/source.module.css'
@@ -46,7 +46,18 @@ export default function Source({ sources }) {
   }
   return <main className={s.page} lang="zh-CN">
     <Head><title>源码 · 人类观察室</title></Head>
-    <header><a href="/"><ArrowLeft size={17}/>返回测试</a><h1><Code2/>实验源码</h1></header>
+    <header>
+      <a href="/" className={s.back} aria-label="返回测试"><ArrowLeft size={17}/><span>返回测试</span></a>
+      <h1><Code2/>实验源码</h1>
+      <a className={s.github} href="https://github.com/Trance-0/normal-test" target="_blank" rel="noopener noreferrer"
+        aria-label="GitHub 仓库 Trance-0/normal-test，喜欢请 Star">
+        <Github size={18} aria-hidden="true"/>
+        <span className={s.caption} aria-hidden="true">
+          <span>GitHub</span><span>喜欢请 Star</span>
+        </span>
+        <Star className={s.star} size={17} aria-hidden="true"/>
+      </a>
+    </header>
     <section>
       <nav aria-label="源文件">{sources.map(({label,name},i) =>
         <button key={name} aria-pressed={active === i} onClick={()=>{ select(i);setCopied('') }}>{label}</button>)}</nav>

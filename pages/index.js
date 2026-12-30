@@ -18,7 +18,7 @@ const outcomes = {
 const sample = { ...Object.fromEntries(Object.entries(outcomes).map(([k, choice]) => [k, { choice }])), route: { completed: true } }
 
 const criteria = {
-  correct: '我主动更正了这个误会。',
+  correct: '没等别人问，我就说了是谁出的主意。',
   hobby: '我试过自己的新做法，或把以前的经验用到了新爱好里。',
   curiosity: '我查过资料、请教过别人或亲自做了尝试。',
   education: '我跟着大学开设的课程学完了至少一个单元。',
@@ -35,7 +35,6 @@ const criteria = {
 }
 
 const essayHints = {
-  correct: '比如，朋友把别人的好点子记到了你头上。回想过去一年里的一次经历。',
   decision: '比如报一门长期课程、加入一个项目或搬家。你当时查了什么？',
 }
 

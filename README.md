@@ -8,13 +8,13 @@
 
 - `/` 提供选择、简答、现场题、报告与概率实验。
 - `/source` 展示随版本构建的源码，文件逐一列出，禁止读取任意路径。
-- `/writing` 是第一题的十份文案草稿。星标、Fork 取自 GitHub 仓库，最近更新时间取自相应技能文件，截至 2026-12-30 UTC。这里只参考写法，未安装第三方技能。
+- `/writing` 是第一题的十份文案草稿。问卷采用第 10 版。星标、Fork 取自 GitHub 仓库，最近更新时间取自相应技能文件，截至 2026-12-30 UTC。这里只参考写法，未安装第三方技能。
 
 ## 部署
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FTrance-0%2Fnormal-test%2Ftree%2Fpreview&env=CRON_SECRET&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22allowConnectExistingProduct%22%3Atrue%7D%5D)
 
-仓库为私有，部署入口需要源码访问权限。已有项目可以直接在 Vercel 中连接 Neon，核对所在环境的 `DATABASE_URL`，另配随机 `CRON_SECRET`。不要把数据库连接或密钥放进公开变量。正式部署每天在 UTC 05 时运行一次清理，具体分钟由 Vercel 调度。预览环境不依靠定时任务，读取时检查有效期，新写入时清理旧记录。
+[在 GitHub 上查看源码](https://github.com/Trance-0/normal-test)。已有项目可以直接在 Vercel 中连接 Neon，核对所在环境的 `DATABASE_URL`，另配随机 `CRON_SECRET`。不要把数据库连接或密钥放进公开变量。正式部署每天在 UTC 05 时运行一次清理，具体分钟由 Vercel 调度。预览环境不依靠定时任务，读取时检查有效期，新写入时清理旧记录。
 
 主站开发模式在 `/utils/normal_test` 内嵌 3211。正式站的 `NEXT_PUBLIC_NORMAL_TEST_URL` 应配置为访客可以打开的 HTTPS 地址。站点允许 index.trance-0.com 嵌入。在不同站点或浏览器中使用时，本机存储可能分开，建议先备份密钥。
 

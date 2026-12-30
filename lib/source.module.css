@@ -17,3 +17,29 @@
   .page pre { font-size:12px; padding:12px; max-height:calc(100dvh - 250px) }
   .page article div { padding:6px 10px; font-size:12px }
 }
+.page header { display:grid; grid-template-columns:1fr auto 1fr }
+.back { justify-self:start }
+.page .github { justify-self:end; border:1.5px solid #1a1c24; border-radius:999px; padding:8px 13px; font-size:14px; font-weight:650; background:#fffef9; transition:background .16s,box-shadow .16s }
+.caption { display:grid; justify-items:center; white-space:nowrap }
+.caption span { grid-area:1/1; transition:opacity .16s,transform .16s }
+.caption span + span { opacity:0; transform:translateY(3px) }
+.star { transition:fill .16s,transform .22s; fill:transparent }
+.page .github:is(:hover,:focus-visible) { background:#fff3b6; color:#1a1c24; box-shadow:2px 2px #1a1c24 }
+.github:is(:hover,:focus-visible) .star { fill:#ffca28; transform:rotate(14deg) scale(1.13) }
+.github:is(:hover,:focus-visible) .caption span:first-child { opacity:0; transform:translateY(-3px) }
+.github:is(:hover,:focus-visible) .caption span + span { opacity:1; transform:none }
+@media(max-width:540px) {
+  .page header { grid-template-columns:auto 1fr auto }
+  .page h1 { font-size:17px }
+  .page h1 svg,.back span {display:none}
+  .page .github { font-size:13px; padding:7px 10px; gap:5px }
+  .back { padding:8px 6px 8px 0 }
+}
+@media(hover:none) {
+  .caption span:first-child { display:none }
+  .caption span + span { opacity:1; transform:none }
+  .star { fill:#ffda48 }
+}
+@media(prefers-reduced-motion:reduce) {
+  .page .github,.caption span,.star { transition:none }
+}
