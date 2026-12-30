@@ -1,0 +1,19 @@
+.page { min-height:100vh; padding:24px max(5vw, (100% - 1180px)/2); background:#faf9f2; color:#1a1c24; font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif }
+.page header,.page a,.page h1,.page button,.page article div { display:flex; align-items:center; gap:8px }
+.page header,.page article div { justify-content:space-between }
+.page header { border-bottom:1px solid #dbd9d0; padding-bottom:18px }
+.page h1 { font-size:20px }
+.page section { display:grid; grid-template-columns:160px minmax(0,1fr); gap:24px; margin-top:24px }
+.page nav { display:flex; flex-direction:column; gap:4px }
+.page button { cursor:pointer; border-radius:10px; padding:7px 12px; white-space:nowrap }
+.page a:hover,.page button:hover { color:#4056de }
+.page button[aria-pressed=true] { background:#4056de; color:white; font-weight:bold }
+.page article { border:1.5px solid; border-radius:16px; background:#fffef9; box-shadow:3px 4px; min-width:0; overflow:hidden; align-self:start }
+.page article div { padding:10px 16px; border-bottom:1px solid #dbd9d0; font-size:14px; overflow-wrap:anywhere }
+.page pre { margin:0; max-height:calc(100dvh - 200px); overflow:auto; padding:20px; font:14px/1.8 Consolas,monospace; min-height:260px; white-space:pre-wrap; overflow-wrap:anywhere }
+@media(max-width:760px) {
+  .page section { display:block; margin-top:16px }
+  .page nav { flex-direction:row; overflow:auto; padding-bottom:12px; margin-bottom:6px }
+  .page pre { font-size:12px; padding:12px; max-height:calc(100dvh - 250px) }
+  .page article div { padding:6px 10px; font-size:12px }
+}

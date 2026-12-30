@@ -1,0 +1,39 @@
+.panel {
+  padding: 17px 24px;
+  margin: 18px 0 26px;
+  background: #fffefa;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  font-size: 15px;
+}
+.panel button { font-size: 14px; min-height: 38px }
+.panel small { display: block; font-size: 13px; font-weight: 400; color: var(--muted); margin-top: 3px }
+.option, .success, .actions, .entry, .import label { display: flex; align-items: center; gap: 10px }
+.option { align-items: flex-start; padding: 8px 0; font-weight: 600; cursor: pointer }
+.option input { flex: none; margin: 4px 0 0; width: 17px; height: 17px; accent-color: var(--blue) }
+.success { font-weight: 600; color: #156549; flex-wrap: wrap; min-height: 38px }
+.success button { margin-left: auto; color: var(--blue) }
+.actions { justify-content: space-between; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); color: var(--muted) }
+.panel .primary { color: white; background: var(--blue); border: 1px solid var(--ink); padding: 7px 18px; border-radius: 10px }
+.panel .primary:enabled:hover { color: white; background: #3045c9 }
+.panel .primary:disabled { opacity: .5 }
+.error, .panel .danger { color: #ac2912 }
+.error { margin-top: 12px; font-size: 14px }
+.entry { border-bottom: 1px solid var(--line); gap: 20px; padding: 8px 0; flex-wrap: wrap }
+.entry .open { margin-right: auto; font-size: 15px; color: var(--blue) }
+.empty { color: var(--muted); margin-top: 8px }
+.import { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; margin: 20px 0 8px }
+.import label { grid-column: 1 / -1; font-weight: 600 }
+.field { width: 100%; min-width: 0; border-radius: 10px; border: 1px solid var(--line); padding: 8px 12px; font-size: 16px; color: var(--ink); background: #faf9f5 }
+.field:focus-visible, .option input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px }
+.agreement { font-size: 15px }
+.agreement h3 { font-size: 16px; margin-top: 21px; font-weight: 700 }
+.agreement p { margin: 10px 0 }
+.agreement strong { color: var(--ink) }
+@media(max-width: 600px) {
+  .panel { padding: 12px 16px }
+  .entry { gap: 2px 20px }
+  .entry .open { width: 100%; justify-content: space-between }
+  .entry > button:last-child { margin-left: auto }
+  .actions button { gap: 2px }
+}

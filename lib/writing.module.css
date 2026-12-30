@@ -1,0 +1,10 @@
+.tabs { display:grid; grid-template-columns:repeat(10,1fr); margin:15px 0 20px; gap:5px }
+.tabs button { font-family:monospace; border-radius:10px; padding:9px 0; background:#ecebe4 }
+.tabs button[aria-pressed=true] { background:#4056de; color:white!important }
+.meta { border-top:1px solid #dbd9d0; padding:16px 0; display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; color:#595c68; font-size:14px }
+.meta a,.meta span,.back { display:flex; align-items:center; gap:6px }
+.meta a { color:#4056de; font-weight:600; overflow-wrap:anywhere }
+.meta a:hover,.back:hover { text-decoration:underline }
+.meta details { width:100% }
+.meta details a { margin:8px 0 }
+@media(max-width:460px){.tabs{grid-template-columns:repeat(5,1fr)}}
