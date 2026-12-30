@@ -17,7 +17,9 @@ export default async function handler(req, res) {
   if (!validVote(req.body,Boolean(token))) return res.status(400).end()
   try {
     const result = await submitVote(req.body,token)
-    return result.missing ? res.status(404).end() : res.json(result)
+    if (!result.missing) return res.json(result)
+    res.setHeader('X-Record-Status', 'absent')
+    return res.status(404).end()
   } catch (error) {
     return res.status(error instanceof BallotConflict ? 409 : 503).end()
   }

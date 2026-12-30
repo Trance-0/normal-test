@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { archive, contribute, contributed, getKeys, metadata, MissingRecordError, remove, renew,
-  reportSession, restore, seal, submitReport, subscribeRecords, timeRemaining, unseal } from '../lib/vault.mjs'
+  reportSession, restore, seal, submitReport, subscribeRecords, subscribeStats, timeRemaining, unseal } from '../lib/vault.mjs'
 import { validVote } from '../server/db.mjs'
 import { questions, report, reportQuestions } from '../lib/model.mjs'
 
@@ -49,16 +49,17 @@ test('browser storage and anonymous aggregation use separate keys and payloads',
       const created = new Date().toISOString()
       const data = JSON.parse(body)
       assert.deepEqual(Object.keys(data), ['payload','commitment'])
-      records.set(key, {...data, created})
-      return Response.json({created}, {status:201})
+      const info = {created,expires:new Date(Date.now()+30*86400000).toISOString(),linked:false}
+      records.set(key, {...data,...info})
+      return Response.json(info, {status:201})
     }
     if (method === 'DELETE') {
       assert.equal(body,undefined)
       records.delete(key)
-      return new Response(null,{status:204})
+      return deletion('deleted')
     }
     if (method === 'GET' && records.has(key)) return Response.json(records.get(key))
-    return new Response(null, {status:404})
+    return absent()
   })
   const answers = { correct:{ choice:0, note:'secret phrase' } }
   const first = await archive(answers, 'choice')
@@ -109,6 +110,7 @@ test('browser storage and anonymous aggregation use separate keys and payloads',
 
 const sha256 = value => createHash('sha256').update(value).digest('hex')
 const status = code => new Response(null,{status:code})
+const absent = () => new Response(null,{status:404,headers:{'X-Record-Status':'absent'}})
 const deletion = outcome => new Response(null,{status:204,headers:{'X-Record-Deletion':outcome}})
 const privateNote = 'sensitive note'
 test('cloud countdown shows hours before expiry without rounding a partial day up to another day', () => {
@@ -198,12 +200,14 @@ test('failed saves stop voting, failed votes retry the original browser and reco
   let record
   const form = {answers:sample(),mode:'choice',save:true,vote:true,onSaved:saved => {record = saved}}
   queue(status(503))
-  await assert.rejects(submitReport(form),/暂时无法访问/)
+  await assert.rejects(submitReport(form),/保存结果还没确认/)
   assert.equal(record,undefined)
-  assert.equal(getKeys().length,0)
+  assert.equal(getKeys().length,1)
+  assert.equal(getKeys()[0].pending,true)
   assert.equal(requests.length,1)
   queue(meta,status(503))
   await assert.rejects(submitReport(form),/暂时无法提交/)
+  assert.deepEqual(requests[1],requests[0])
   assert.equal(getKeys()[0].key,record.key)
   assert.equal(contributed(),false)
   assert.deepEqual(stats,[])
@@ -224,7 +228,7 @@ test('voting after saving still requires the record and never silently posts ano
   await submitReport({answers,mode:'choice',save:true,vote:false,onSaved:saved=>{record=saved}})
   assert.ok(!JSON.stringify(requests).includes(record.salt))
   const form = {answers,record,save:false,vote:true}
-  queue(status(409),status(404))
+  queue(status(409),absent())
   await assert.rejects(submitReport(form),/选项与保存/)
   assert.equal(getKeys().length,1)
   await assert.rejects(submitReport(form),MissingRecordError)
@@ -261,7 +265,7 @@ test('old local dates cannot erase remotely renewed records, even when temporari
   assert.equal(requests.at(-1).body,undefined)
   assert.equal(requests.at(-1).headers.Authorization,requests[0].headers.Authorization)
   local.clear()
-  queue({...renewed,payload},status(404))
+  queue({...renewed,payload},absent())
   assert.deepEqual(await restore(' '+key.toUpperCase()+' '),{answers,mode:'choice',version:2})
   assert.deepEqual(getKeys(),[{key,...renewed}])
   await assert.rejects(metadata(key),MissingRecordError)
@@ -303,14 +307,14 @@ test('unlinked deletes omit picks and missing records still need DELETE acknowle
   const {requests,queue,stats} = fakeServer(t)
   queue(meta)
   const {key} = await archive(sample(),'choice')
-  queue({...meta,payload:requests[0].body.payload},new Error('lost response'),status(404),status(503))
+  queue({...meta,payload:requests[0].body.payload},new Error('lost response'),absent(),status(503))
   await assert.rejects(remove(key),/lost response/)
   await assert.rejects(remove(key),/暂时无法访问/)
   assert.deepEqual(stats,[])
   assert.equal(getKeys()[0].key,key)
-  queue(status(404),deletion('absent'),status(404),status(204))
+  queue(absent(),deletion('absent'),absent(),status(204))
   assert.equal(await remove(key),'absent')
-  assert.equal(await remove(key),undefined)
+  await assert.rejects(remove(key),/删除未确认/)
   assert.deepEqual(getKeys(),[])
   assert.equal(requests.filter(req=>req.method==='DELETE').length,4)
   assert.ok(requests.slice(1).every(req=>req.body===undefined))
@@ -336,7 +340,7 @@ test('deletion feedback follows the final acknowledgement, even when a linked re
   queue(linked,deletion('absent'),meta,deletion('deleted'),meta,deletion('unexpected'))
   assert.equal(await remove(key),'absent')
   assert.equal(await remove(key),'deleted')
-  assert.equal(await remove(key),undefined)
+  await assert.rejects(remove(key),/删除未确认/)
 })
 
 test('delayed metadata cannot replace a renewal or resurrect a deleted key',async t => {
@@ -357,10 +361,11 @@ test('delayed metadata cannot replace a renewal or resurrect a deleted key',asyn
     if (action === renew) {
       controller.abort()
       queue(renewed)
-    } else queue(renewed,status(204))
+    } else queue(renewed,deletion('deleted'))
     await action(key)
     delayed.resolve(Response.json(meta))
-    await pending
+    if (action === renew) await pending
+    else await assert.rejects(pending,MissingRecordError)
     assert.deepEqual(getKeys(),action === renew ? [{key,...renewed}] : [])
   }
 })
@@ -395,7 +400,7 @@ test('a backup key imported without local storage can still open, renew and dele
   const denied = () => { throw new Error('storage blocked') }
   t.mock.method(localStorage,'getItem',denied)
   t.mock.method(localStorage,'setItem',denied)
-  queue({...meta,payload},meta,renewed,{...renewed,payload},status(204))
+  queue({...meta,payload},meta,renewed,{...renewed,payload},deletion('deleted'))
   assert.deepEqual(await restore(key),data)
   assert.deepEqual(getKeys(),[{key,...meta,temporary:true}])
   await metadata(key)
@@ -413,7 +418,7 @@ test('failed deletion of cached metadata cannot resurrect a withdrawn key',async
   queue(meta)
   const {key} = await archive(sample(),'choice')
   t.mock.method(localStorage,'setItem',() => {throw new Error('full')})
-  queue(meta,status(204))
+  queue(meta,deletion('deleted'))
   await remove(key)
   assert.deepEqual(getKeys(),[])
 })
@@ -477,7 +482,7 @@ test('a saved receipt survives a failed vote, renewal updates it, deletion clear
   assert.equal(store.read(answers).voted,'counted')
   assert.equal(store.read(answers).error,null)
   const renewed = {...meta,expires:'2030-03-01T00:00:00Z',linked:true}
-  queue(renewed,{...renewed,payload:requests[0].body.payload},status(204))
+  queue(renewed,{...renewed,payload:requests[0].body.payload},deletion('withdrawn'))
   await renew(record.key)
   store.sync(answers)
   assert.equal(store.read(answers).record.expires,renewed.expires)
@@ -487,4 +492,155 @@ test('a saved receipt survives a failed vote, renewal updates it, deletion clear
   assert.equal(store.read(answers).record,null)
   assert.equal(store.read(answers).voted,'previous')
   assert.deepEqual(stats,['normal:stats','normal:stats'])
+})
+
+test('an unrelated 404 or a blank 204 never discards the only key',async t => {
+  const {queue,requests,stats} = fakeServer(t)
+  const answers = sample()
+  queue(meta)
+  const record = await archive(answers,'choice')
+  const {key} = record
+  const wrongPage = () => new Response('<h1>Page not found</h1>',{status:404})
+  for (const read of [metadata,renew,restore,remove,()=>contribute(answers,record)]) {
+    queue(wrongPage())
+    await assert.rejects(read(key),e=>!(e instanceof MissingRecordError))
+    assert.deepEqual(getKeys(),[{key,...meta}])
+  }
+  assert.ok(!requests.some(r=>r.method==='DELETE'))
+  queue(meta,status(204),meta,deletion('deleted'))
+  await assert.rejects(remove(key),/删除未确认/)
+  assert.equal(getKeys()[0].key,key)
+  assert.deepEqual(stats,[])
+  await remove(key)
+  assert.equal(getKeys().length,0)
+})
+
+test('a lost save response retains the local key and retries the same bytes before voting',async t => {
+  const {queue,requests,local} = fakeServer(t)
+  const answers = sample()
+  const store = reportSession({})
+  queue(new Error('lost after commit'))
+  await store.submit(answers,'choice')
+  const [pending] = getKeys()
+  assert.ok(pending.pending)
+  assert.equal(requests[0].headers.Authorization,'Bearer '+sha256('normal:access:v1:'+pending.key))
+  assert.deepEqual(Object.keys(pending).sort(),['created','key','pending'])
+  assert.equal(store.read(answers).record,undefined)
+  assert.match(store.read(answers).error.message,/还没确认/)
+  queue(status(409),{...meta,payload:requests[0].body.payload},{counted:true})
+  await store.submit(answers,'choice')
+  assert.deepEqual(requests[1],requests[0])
+  assert.deepEqual(requests.map(r=>r.method),['POST','POST','GET','POST'])
+  assert.ok(requests.every(r=>r.headers.Authorization===requests[0].headers.Authorization))
+  assert.equal(store.read(answers).record.key,pending.key)
+  assert.equal(store.read(answers).voted,'counted')
+  assert.deepEqual(getKeys(),[{key:pending.key,...meta,linked:true}])
+  assert.ok(!local.get('normal.v1.keys').includes(privateNote))
+})
+
+test('failed or unconfirmed saves never send a vote until the matching record is confirmed',async t => {
+  const {queue,requests} = fakeServer(t)
+  const answers = sample()
+  const store = reportSession({})
+  queue(status(503),status(409),{...meta,payload:'other'})
+  await store.submit(answers,'choice')
+  await store.submit(answers,'choice')
+  assert.equal(store.read(answers).record,undefined)
+  assert.equal(getKeys()[0].pending,true)
+  assert.ok(requests.every(r=>r.path==='/api/record'))
+})
+
+test('history reconciles lost save and vote responses without automatic resubmission',async t => {
+  const {queue,requests} = fakeServer(t)
+  const store = reportSession({})
+  const answers = sample()
+  queue(new Error('offline'),meta,new Error('lost vote confirmation'),{...meta,linked:true})
+  await store.submit(answers,'choice')
+  const [{key}] = getKeys()
+  await metadata(key)
+  store.sync(answers)
+  assert.equal(store.read(answers).record.key,key)
+  assert.equal(store.read(answers).error,null)
+  assert.equal(requests.length,2)
+  await store.submit(answers,'choice')
+  assert.match(store.read(answers).error.message,/lost vote/)
+  assert.equal(requests[2].path,'/api/contribute')
+  await metadata(key)
+  store.sync(answers)
+  assert.equal(store.read(answers).voted,'counted')
+  assert.equal(store.read(answers).error,null)
+  await store.submit(answers,'choice')
+  assert.equal(requests.length,4)
+})
+
+test('a second tab checking an in-flight save cannot erase the key when its 404 arrives late',async t => {
+  const {queue} = fakeServer(t)
+  const saving = Promise.withResolvers(), checking = Promise.withResolvers()
+  const saved = Promise.withResolvers(), checked = Promise.withResolvers()
+  queue(()=>{saving.resolve();return saved.promise},absent(),()=>{checking.resolve();return checked.promise})
+  const pending = archive(sample(),'choice')
+  await saving.promise
+  const [{key}] = getKeys()
+  await assert.rejects(metadata(key),/还没确认/)
+  const late = metadata(key)
+  await checking.promise
+  saved.resolve(Response.json(meta))
+  await pending
+  checked.resolve(absent())
+  await assert.rejects(late,/还没确认/)
+  assert.deepEqual(getKeys(),[{key,...meta}])
+})
+
+test('an older open request neither undoes another window’s renewal nor restores a deleted key',async t => {
+  const {queue,requests,local} = fakeServer(t)
+  queue(meta)
+  const {key} = await archive(sample(),'choice')
+  const payload = requests[0].body.payload
+  const newest = {key,...meta,expires:'2030-02-27T00:00:00Z',linked:true}
+  for (const keep of [true,false]) {
+    const started = Promise.withResolvers()
+    const delayed = Promise.withResolvers()
+    queue(()=>{started.resolve();return delayed.promise})
+    const opening = restore(key)
+    await started.promise
+    const expected = keep ? [newest] : []
+    local.set('normal.v1.keys',JSON.stringify(expected))
+    delayed.resolve(Response.json({...meta,payload}))
+    if (keep) await opening
+    else await assert.rejects(opening,MissingRecordError)
+    assert.deepEqual(getKeys(),expected)
+  }
+})
+
+test('parallel reports refresh for another window’s anonymous vote and withdrawal',t=>{
+  const {local} = browser(t)
+  const events = new EventTarget()
+  window.addEventListener = events.addEventListener.bind(events)
+  window.removeEventListener = events.removeEventListener.bind(events)
+  const store = reportSession({})
+  const answers = sample()
+  let refreshes = 0
+  const unsubscribe = subscribeRecords(()=>store.sync(answers))
+  const stop = subscribeStats(()=>refreshes++)
+  const send = key => events.dispatchEvent(Object.assign(new Event('storage'),{key}))
+  local.set('normal.v1.voted',String(Date.now()))
+  send('normal.v1.voted')
+  assert.equal(store.read(answers).voted,'previous')
+  send('normal.v1.keys')
+  events.dispatchEvent(new Event('normal:stats'))
+  send('other')
+  assert.equal(refreshes,3)
+  unsubscribe()
+  stop()
+  send(null)
+  events.dispatchEvent(new Event('normal:stats'))
+  assert.equal(refreshes,3)
+})
+
+test('no upload starts when the browser cannot store a recovery key',async t=>{
+  const {requests} = fakeServer(t)
+  t.mock.method(localStorage,'setItem',()=>{throw Error('quota')})
+  await assert.rejects(archive(sample(),'choice'),/保存密钥/)
+  assert.deepEqual(requests,[])
+  assert.deepEqual(getKeys(),[])
 })

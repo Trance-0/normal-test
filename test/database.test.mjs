@@ -47,6 +47,9 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       const authorization = token ? {authorization:'Bearer '+token} : {}
       await handler({method,headers:{'content-type':'application/json',...authorization,...headers},body,query},response)
       assert.equal(response.headers['Cache-Control'],'no-store')
+      if (handler === record || handler === contribute) {
+        assert.equal(response.headers['X-Record-Status'],response.code === 404 ? 'absent' : undefined)
+      }
       return response
     }
     await t.test('legacy records migrate from creation time, never from migration time', async () => {
@@ -67,6 +70,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.equal((await call(contribute,'POST',token,{browser:random(),picks:{correct:1},salt:random()})).code,409)
       assert.equal((await db.readRecord(token)).linked,false)
       assert.equal(await db.readRecord(expired),undefined)
+      assert.equal((await call(record,'GET',expired,undefined,{meta:'1'})).code,404)
       assert.equal((await call(record,'PATCH',expired)).code,404)
       await db.cleanup()
       assert.equal((await db.pool.query('SELECT * FROM normal_v1.records')).rowCount,1)
@@ -489,7 +493,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
         const body = options.body && JSON.parse(options.body)
         requests.push({method:options.method,headers,body})
         const response = await call(handler,options.method,null,body,Object.fromEntries(url.searchParams),headers)
-        return new Response(JSON.stringify(response.body),{status:response.code})
+        return new Response(JSON.stringify(response.body),{status:response.code,headers:response.headers})
       })
       const answers = {correct:{choice:1,note:'private text'},promise:{choice:0},repair:{choice:3}}
       const saved = await vault.archive(answers,'choice')
@@ -503,7 +507,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.equal((await vault.restore(saved.key)).answers.correct.note,'private text')
       assert.equal((await vault.metadata(saved.key)).linked,true)
       assert.equal((await vault.renew(saved.key)).created,saved.created)
-      await vault.remove(saved.key)
+      assert.equal(await vault.remove(saved.key),'withdrawn')
       assert.deepEqual(requests.at(-1).body,{picks:{correct:1,promise:0,repair:3}})
       assert.deepEqual(await db.statistics(),before)
       assert.equal(vault.getKeys().length,0)
@@ -512,7 +516,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       await assert.rejects(vault.metadata(saved.key),vault.MissingRecordError)
       assert.equal(vault.getKeys().length,0)
       const unlinked = await vault.archive(answers,'choice')
-      await vault.remove(unlinked.key)
+      assert.equal(await vault.remove(unlinked.key),'deleted')
       assert.equal(requests.at(-1).body,undefined)
       const wire = JSON.stringify(requests)
       for (const secret of [saved.key,unlinked.key,'private text']) assert.ok(!wire.includes(secret))

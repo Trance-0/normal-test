@@ -1,6 +1,13 @@
 import { BallotConflict, forget, readRecord, renewRecord, saveRecord } from '../../server/db.mjs'
 
 export const config = { api: { bodyParser: { sizeLimit:'26kb' } } }
+
+function sendRecord(res, record) {
+  if (record) return res.json(record)
+  res.setHeader('X-Record-Status', 'absent')
+  return res.status(404).end()
+}
+
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   if (!['GET','POST','PATCH','DELETE'].includes(req.method)) {
@@ -14,14 +21,14 @@ export default async function handler(req, res) {
   try {
     if (req.method === 'GET') {
       const record = await readRecord(token, req.query?.meta === '1')
-      return record ? res.json(record) : res.status(404).end()
+      return sendRecord(res,record)
     }
     const body = req.body == null || req.body === '' ? {} : req.body
     if (typeof body !== 'object' || Array.isArray(body)) return res.status(400).end()
     if (req.method === 'PATCH') {
       if (Object.keys(body).length) return res.status(400).end()
       const record = await renewRecord(token)
-      return record ? res.json(record) : res.status(404).end()
+      return sendRecord(res,record)
     }
     if (req.method === 'DELETE') {
       if (Object.keys(body).some(key=>key!=='picks')) return res.status(400).end()
