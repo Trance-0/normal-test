@@ -8,3 +8,8 @@
 .meta details { width:100% }
 .meta details a { margin:8px 0 }
 @media(max-width:460px){.tabs{grid-template-columns:repeat(5,1fr)}}
+.explain { margin-top:26px; padding:4px 16px; border-left:4px solid #ffda48; line-height:1.8 }
+.explain a { display:inline-flex; align-items:center; gap:6px; color:#4056de; font-weight:bold }
+.explain a:hover { text-decoration:underline }
+.explain p { margin-top:6px }
+.explain p:last-child { color:#616371; font-size:14px }

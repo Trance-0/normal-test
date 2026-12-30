@@ -20,7 +20,7 @@ export default function Writing() {
         <div className={s.progressHeader}><a href="/" className={w.back}><ArrowLeft size={17}/>返回测试</a><b>{number(i)} / 10</b></div>
         <div className={w.tabs}>{drafts.map((d,j)=><button key={j} onClick={()=>show(j)} aria-pressed={i===j}>{number(j)}</button>)}</div>
         <div className={w.meta}>
-          <a href={d.url} target="_blank" rel="noreferrer">{d.name}<ArrowUpRight size={17}/></a>
+          <a href={d.url + d.lines} target="_blank" rel="noreferrer">{d.name}<ArrowUpRight size={17}/></a>
           <span><Star size={14}/>{d.stars.toLocaleString('en-US')} · {d.forks} forks</span>
           <small>最近更新于 {d.updated}</small>
         </div>
@@ -35,6 +35,11 @@ export default function Writing() {
             <button className={s.primary} onClick={()=>show((i+1)%10)}>{i===9?'回到第一版':'下一版'}<ArrowRight size={16}/></button>
           </div>
         </div>
+        <aside className={w.explain}>
+          <a href={d.url + d.lines} target="_blank" rel="noreferrer">{d.rule}<ArrowUpRight size={15}/></a>
+          <p>{d.reason}</p>
+          <p>{d.drawback}</p>
+        </aside>
         <Footnote id="correct"/>
       </section>
     </div>
