@@ -1,6 +1,13 @@
 .tabs { display:grid; grid-template-columns:repeat(10,1fr); margin:15px 0 20px; gap:5px }
-.tabs button { font-family:monospace; border-radius:10px; padding:9px 0; background:#ecebe4 }
-.tabs button[aria-pressed=true] { background:#4056de; color:white!important }
+.tabs a { font:600 16px/1.6 monospace; text-align:center; border-radius:10px; padding:9px 0; background:#ecebe4 }
+.tabs a:hover, .trials a:hover { color:var(--blue) }
+.tabs a[aria-current=page] { background:var(--blue); color:white }
+.trialHeader { margin-bottom:20px; flex-wrap:wrap }
+.trials a { font-size:14px; font-weight:600; padding:6px 10px; border:1px solid transparent; border-radius:10px; color:var(--muted); white-space:nowrap }
+.trials a[aria-current=page] { background:white; color:var(--ink); border-color:var(--ink); box-shadow:1px 2px var(--ink) }
+.share { width:38px; height:38px; border-radius:50%; border:1.5px solid; background:#fffef9 }
+@media(max-width:420px) { .trials a { padding:6px 5px } }
+@media(max-width:345px) { .trials { order:2; justify-content:space-evenly; width:100% } }
 .meta { border-top:1px solid #dbd9d0; padding:16px 0; display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; color:#595c68; font-size:14px }
 .meta a,.meta span,.back { display:flex; align-items:center; gap:6px }
 .meta a { color:#4056de; font-weight:600; overflow-wrap:anywhere }

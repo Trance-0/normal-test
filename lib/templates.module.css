@@ -1,0 +1,66 @@
+.studio { width:100%; max-width:1050px; min-width:0; margin:clamp(24px,4vw,46px) auto 48px; overflow-wrap:anywhere }
+.studio [hidden] { display:none!important }
+.top,.tools,.nav,.nav a,.tools a,.resume,.warning { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.top { justify-content:space-between; align-items:start; margin-bottom:24px; gap:18px }
+.top > div:first-child:not(.tools) { flex:1 1 420px; min-width:0 }
+.studio h1 { font-size:clamp(25px,3vw,36px); line-height:1.35; letter-spacing:-.02em; font-weight:850 }
+.studio h2 { font-size:clamp(19px,2vw,24px); line-height:1.4 }
+.top p,.cards p,.inputArea p,.inputArea blockquote,.note,.foot { font-size:15px; color:var(--muted); line-height:1.8; margin-top:7px }
+.studio .tools { gap:10px 18px; font-size:14px }
+.studio .tools :is(button,a) { min-height:40px; font-weight:600; justify-content:center; gap:6px }
+.studio .tools a:hover,.nav a:hover,.resume,.foot a,.note summary { color:var(--blue) }
+.studio .tools .start { background:var(--blue); color:white; padding:10px 18px; border:1.5px solid var(--ink); border-radius:12px; box-shadow:2px 3px var(--ink); gap:12px }
+.studio .tools .start:hover { color:white; background:#2c42cf; transform:translateY(-1px) }
+.studio .tools .start:active { transform:translate(2px,3px); box-shadow:none }
+.studio .tools button:disabled { opacity:.5 }
+.cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:clamp(18px,3vw,32px) }
+.cards article,.inputArea > div { border:1.5px solid var(--ink); background:#fffefa; border-radius:21px; box-shadow:3px 4px var(--ink) }
+.cards article { overflow:hidden; display:flex; flex-direction:column }
+.art { display:block; width:100%; height:clamp(135px,16vw,194px); background:#ffe3db; border-bottom:1.5px solid var(--ink) }
+.cards article + article .art { background:#e0e8ff }
+.cardCopy { padding:clamp(18px,2.6vw,30px); flex:1; display:flex; flex-direction:column }
+.cardCopy small { color:var(--blue); font-weight:700; margin-bottom:6px }
+.cardCopy p { flex:1; margin-bottom:22px }
+.resume { margin-top:24px; width:fit-content; font-weight:600 }
+.note { border-top:1px solid var(--line); padding-top:17px; margin-top:36px }
+.note summary { font-weight:600; width:fit-content }
+.note p { max-width:700px }
+.nav { margin-bottom:24px; border-bottom:1px solid var(--line); gap:14px 22px }
+.nav a { padding:8px 1px 12px; color:var(--muted); font-size:15px; font-weight:600; border-bottom:3px solid transparent; gap:6px; justify-content:center }
+.nav a[aria-current] { color:var(--blue); border-color:currentColor }
+.nav a:first-child { margin-right:auto }
+.work { width:min(100%,820px); margin:auto }
+.work > .tools { justify-content:flex-end; margin-top:22px }
+.inputArea { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:25px; align-items:start }
+.inputArea > div { min-width:0; padding:clamp(16px,2.6vw,28px) }
+.inputArea h2 { font-size:19px; margin-bottom:12px }
+.inputArea blockquote { margin:15px 0; padding:14px 17px; background:#fcf2c4; border-radius:13px; color:var(--ink) }
+.inputArea textarea { min-width:0; width:100%; resize:vertical; min-height:230px; height:46vh; border:1px solid var(--line); border-radius:12px; font:14px/1.6 monospace; padding:14px; background:white; margin:2px 0 10px }
+.inputArea textarea:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+.inputArea > div + div .tools { justify-content:flex-end }
+.warning { justify-content:space-between; font-size:15px; margin:8px 0 24px; padding:14px 18px; border-radius:14px; color:#922e23; background:#ffebe5; scroll-margin-top:16px }
+.warning a { text-decoration:underline }
+.foot { text-align:center; font-size:13px; margin:22px 0 }
+@media(max-width:800px) {
+  .cards,.inputArea { grid-template-columns:minmax(0,1fr) }
+  .studio { max-width:660px }
+  .nav { gap:6px 14px }
+  .nav a { font-size:14px }
+  .inputArea textarea { font-size:16px }
+}
+@media(max-width:570px) {
+  .studio { margin-top:19px }
+  .nav { justify-content:space-between; gap:0 }
+  .nav a { flex-direction:column; font-size:13px; gap:5px; padding:6px 0 9px }
+  .nav a:first-child { margin-right:0 }
+  .studio .tools { gap:8px 14px }
+  .studio .tools .start { padding:8px 12px; gap:6px }
+  .top { margin-bottom:18px; gap:10px }
+  .cardCopy p { font-size:14px; margin-bottom:14px }
+  .note { margin-top:24px }
+}
+@media(max-width:375px) {
+  .studio .tools { font-size:13px; gap:6px 11px }
+  .studio .tools .start { padding:7px 9px }
+  .nav a { font-size:12px }
+}

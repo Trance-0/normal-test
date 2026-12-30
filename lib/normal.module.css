@@ -17,6 +17,13 @@
 .page button:disabled { cursor: default }
 .page button:focus-visible, .note textarea:focus-visible, .page summary:focus-visible { outline: 3px solid var(--blue); outline-offset: 4px }
 .page button:enabled:hover { color: var(--blue) }
+.page a:is(.brand,.primary,.link,.lab,.book) { display:flex; align-items:center; gap:8px; font-weight:600; transition:transform .16s,background .16s,color .16s }
+.page a:is(.brand,.link,.lab,.book):hover, .links a[aria-current=page] { color:var(--blue) }
+.page a.primary:hover { background:#2c42cf; transform:translate(-1px,-2px) }
+.page a.primary:active { transform:translate(2px,3px); box-shadow:none }
+.reading { margin-top:16px; line-height:1.85 }
+.reading p { margin:14px 0 }
+.reading .book { width:fit-content }
 .header, .progressHeader, .nav, .group summary { justify-content: space-between }
 .header { padding: 23px 0; font-size: 14px; border-bottom: 1px solid var(--line) }
 .header .brand { font-size: 21px; font-weight: 900; letter-spacing: .04em; gap: 11px }
@@ -188,7 +195,7 @@
   .links { gap: 14px }
   .links button, .links a { gap: 5px }
 }
-@media(max-width: 950px) {
+@media(max-width: 1060px) {
   .links { display: none }
   .links[data-open=true] {
     position: absolute; top: calc(100% + 6px); z-index: 2; right: 0;
@@ -200,7 +207,7 @@
   .header .menu { display: flex; padding: 5px; order: 3 }
   .share { margin-left: auto }
 }
-@media(min-width:951px) {
+@media(min-width:1061px) {
   .links .source { min-width:94px; min-height:36px; justify-content:center }
 }
 @media(max-width: 780px) {

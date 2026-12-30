@@ -1,10 +1,14 @@
 import Head from 'next/head'
+import Link from 'next/link'
 import { useState } from 'react'
 import { ArrowLeft, ArrowUpRight, RotateCcw } from 'lucide-react'
 import { useRouter } from 'next/router'
 import { activities } from '../lib/challenges.mjs'
 import Challenge from '../lib/Challenges'
+import PreviewShare from '../lib/PreviewShare'
+import { trialIndex, trials } from '../lib/previewTabs.mjs'
 import s from '../lib/normal.module.css'
+import w from '../lib/writing.module.css'
 
 function Demo({ activity }) {
   const [finished, setFinished] = useState(false)
@@ -31,20 +35,20 @@ function Demo({ activity }) {
   </>
 }
 
-export default function TryChallenges() {
+export default function TryChallenges({ task }) {
   const router = useRouter()
-  const current = activities.find(a => a.id === router.query.task) || activities[0]
+  const index = trialIndex(task, router.query.task)
+  const current = activities[index]
   return <main className={s.page} lang="zh-CN">
-    <Head><title>试试三道互动题 · 人类观察室</title></Head>
+    <Head><title>{current.title + ' · 互动题试玩 · 人类观察室'}</title></Head>
     <div className={s.wrap}><section className={s.quiz}>
-      <div className={s.progressHeader} style={{marginBottom:20}}>
-        <a aria-label="返回测试" href="/"><ArrowLeft size={20}/></a>
-        <div role="group" aria-label="试玩题目" className={s.switcher}>
-          {activities.map((a,i) => <button key={a.id} aria-pressed={a.id===current.id}
-            style={{padding:'6px 10px'}} onClick={() => router.replace({pathname:'/try',query:{task:a.id}},undefined,{shallow:true,scroll:false})}>
-            {'ABC'[i]} {a.short}
-          </button>)}
-        </div>
+      <div className={s.progressHeader+' '+w.trialHeader}>
+        <Link aria-label="返回测试" href="/"><ArrowLeft size={20}/></Link>
+        <nav aria-label="试玩题目" className={s.switcher+' '+w.trials}>
+          {trials.map(({id,path,label}) => <Link key={id} href={path} scroll={false}
+            aria-current={id===current.id?'page':undefined}>{label}</Link>)}
+        </nav>
+        <PreviewShare path={trials[index].path}/>
       </div>
       <Demo key={current.id} activity={current}/>
     </section></div>

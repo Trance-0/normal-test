@@ -1,5 +1,12 @@
 {
   "framework": "nextjs",
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "preview": true,
+      "main": true
+    }
+  },
   "regions": ["iad1"],
   "crons": [{ "path": "/api/cleanup", "schedule": "17 5 * * *" }]
 }

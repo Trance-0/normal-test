@@ -10,10 +10,12 @@ import { questions } from '../lib/model.mjs'
 const docker = (...args) => execFileSync('docker',args,{encoding:'utf8',timeout:30000}).trim()
 const random = () => randomBytes(32).toString('hex')
 const jointInfo = n => ({n, questionCount:jointIds.length, ids:jointIds})
-const setbackLast = questions.find(q=>q.id==='setback').options.length-1
 const hash = token => createHash('sha256').update(token).digest()
 const commit = (salt,picks) => hash(salt+':'+JSON.stringify(picks,Object.keys(picks).sort())).toString('hex')
 const month = 30*86400000
+const replaced = ['solve','curiosity','decision','coping','open']
+const preferences = ['inquiry','judgment','regulate','welcome']
+const added = ['improve',...preferences]
 const successful = Object.fromEntries(jointConditions.map(q=>[
   q.id,q.options.findIndex(option=>['observed','record'].includes(option.status)),
 ]))
@@ -96,7 +98,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       await Promise.all(Array.from({length:8}, () => db.saveRecord(random(), payload)))
       assert.equal((await db.pool.query('SELECT * FROM normal_v1.records')).rowCount, 3)
       await assert.rejects(db.saveRecord(random(), Buffer.alloc(16385)))
-      assert.deepEqual(await db.statistics(), {progress:0, versionProgress:0, joint:jointInfo(0), data:{}, choices:{}, choiceTotals:{}})
+      assert.deepEqual(await db.statistics(), {progress:0, versionProgress:0, joint:jointInfo(0), data:{}, choices:{}, choiceTotals:{}, associations:[]})
     })
     await t.test('metadata excludes ciphertext and renewal preserves creation, payload, and capacity priority', async () => {
       const [a,b,c,d] = [random(),random(),random(),random()]
@@ -144,7 +146,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       const [a,b] = legacyIds
       const send = (overrides = {}) => db.submitVote({ browser:random(), answers:{...answers,...overrides} })
       await Promise.all(Array.from({length:48}, () => send({ [a]:0, [b]:0 })))
-      assert.deepEqual(await db.statistics(), {progress:49, versionProgress:0, joint:jointInfo(0), data:{}, choices:{}, choiceTotals:{}})
+      assert.deepEqual(await db.statistics(), {progress:49, versionProgress:0, joint:jointInfo(0), data:{}, choices:{}, choiceTotals:{}, associations:[]})
       await send({ [a]:null })
       const stats = await db.statistics()
       assert.equal(stats.progress, 50)
@@ -189,7 +191,13 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.equal((await request({body:{...body, answers:Object.fromEntries(legacyIds.map(key => [key,null]))}})).code,400)
       assert.deepEqual((await request()).body,{counted:true})
       assert.deepEqual((await request()).body,{counted:false})
-      assert.deepEqual((await request({body:{browser:body.browser,picks:{setback:setbackLast}}})).body,{counted:false})
+      assert.deepEqual((await request({body:{browser:body.browser,picks:{correct:0}}})).body,{counted:false})
+      assert.equal((await request({body:{browser:random(),picks:{setback:4}}})).code,400)
+      assert.equal((await request({body:{browser:random(),picks:{correct:0,setback:0}}})).code,400)
+      for (const id of replaced) {
+        assert.equal((await request({body:{browser:random(),picks:{[id]:1}}})).code,400)
+        assert.equal((await request({body:{browser:random(),picks:{improve:1,[id]:1}}})).code,400)
+      }
       assert.equal((await request({body:{browser:random(),picks:{correct:0,note:'private'}}})).code,400)
       assert.equal((await request({body:{browser:random(),picks:{correct:0},answers}})).code,400)
       assert.equal((await request({body:{browser:random(),picks:{repair:0}}})).code,400)
@@ -199,8 +207,8 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
     })
     await t.test('choice counts and browser marker roll back together if a counter write fails', async () => {
       const before = await db.statistics()
-      const vote = {browser:random(),picks:{correct:0,setback:1}}
-      await db.pool.query("ALTER TABLE normal_v1.choice_totals ADD CONSTRAINT simulate_failure CHECK (topic <> 'setback')")
+      const vote = {browser:random(),picks:{correct:0,hobby:1}}
+      await db.pool.query("ALTER TABLE normal_v1.choice_totals ADD CONSTRAINT simulate_failure CHECK (topic <> 'hobby')")
       await assert.rejects(db.submitVote(vote),{code:'23514'})
       assert.deepEqual(await db.statistics(),before)
       await db.pool.query('ALTER TABLE normal_v1.choice_totals DROP CONSTRAINT simulate_failure')
@@ -208,13 +216,13 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.equal(writes.filter(row=>row.counted).length,1)
       const answers = Object.fromEntries(legacyIds.map(key=>[key,1]))
       assert.deepEqual(await db.submitVote({browser:vote.browser,answers}),{counted:false})
-      assert.deepEqual((await db.statistics()).choiceTotals,{correct:1,setback:1})
+      assert.deepEqual((await db.statistics()).choiceTotals,{correct:1,hobby:1})
     })
     await t.test('actual distributions wait for 50 selections, independently of legacy flags and eligibility', async () => {
       const send = picks => db.submitVote({browser:random(),picks})
-      await Promise.all(Array.from({length:48}, () => send({correct:3,setback:setbackLast,promise:4})))
+      await Promise.all(Array.from({length:48}, () => send({correct:3,hobby:3,promise:4})))
       const before = await db.statistics()
-      assert.deepEqual(before.choiceTotals,{correct:49,setback:49,promise:48})
+      assert.deepEqual(before.choiceTotals,{correct:49,hobby:49,promise:48})
       assert.deepEqual(before.choices,{})
       assert.equal(before.data.correct.n,53)
       await send({correct:3})
@@ -225,10 +233,11 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       const {default:stats} = await import('../pages/api/stats.js')
       const response = { setHeader() {}, json(body) { this.body = body } }
       await contribute({method:'POST',headers:{'content-type':'application/json'},
-        body:{browser:random(),picks:{setback:0}}},response)
+        body:{browser:random(),picks:{hobby:0}}},response)
       assert.deepEqual(response.body,{counted:true})
       await stats({method:'GET'},response)
-      assert.deepEqual(response.body.choices.setback,{n:50,counts:[1,1,...Array(setbackLast-2).fill(0),48]})
+      assert.deepEqual(response.body.choices.hobby,{n:50,counts:[1,1,0,48]})
+      assert.equal(response.body.data.hobby.n,before.data.hobby.n+1)
       assert.equal(response.body.data.setback,undefined)
       assert.equal(response.body.data.promise,undefined)
       assert.equal(response.body.choiceTotals.promise,48)
@@ -236,14 +245,14 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.equal(response.body.progress,104)
       assert.deepEqual(response.body.joint,jointInfo(0))
     })
-    await t.test('joint excludes the follow-up and reflection, includes promise, and requires known core answers', async () => {
+    await t.test('joint excludes the follow-up, includes promise, and requires all 17 core answers', async () => {
       const positive = successful
       const send = overrides => db.submitVote({browser:random(),picks:{...positive,...overrides}})
       // No extra work, skipped follow-up, and an explicit negative follow-up
       // all contribute equally to the estimate for the 17 core conditions.
       await Promise.all(Array.from({length:47},()=>send({})))
       await send({repair:3})
-      await send({repair:2,setback:2})
+      await send({repair:2})
       const before = await db.statistics()
       assert.deepEqual(before.joint,jointInfo(49))
       assert.equal(before.data.joint,undefined)
@@ -311,10 +320,96 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       await db.init()
       assert.deepEqual(await db.statistics(),after)
     })
+    await t.test('v2 and v3 share unchanged counts while withdrawals use the original question and joint', async () => {
+      // Recreate a pre-removal snapshot in the disposable database. All 50
+      // ballots agree except for the archived reflection on the linked one.
+      await db.pool.query('TRUNCATE normal_v1.totals, normal_v1.choice_totals, normal_v1.pair_totals, normal_v1.voters')
+      const token = random()
+      const v2Core = Object.keys(db.v2Rules).filter(id=>id!=='repair')
+      const active = {...Object.fromEntries(v2Core.map(id=>[id,db.v2Rules[id].indexOf(1)])),repair:2}
+      const picks = {...active,setback:4}
+      const flags = {...Object.fromEntries(v2Core.map(id=>[id,1])),repair:0,[db.v2Joint]:1,sample:1,'sample:v2':1}
+      await db.pool.query(`INSERT INTO normal_v1.records(token,payload,vote_digest,vote_version)
+        VALUES ($1,$2,$3,2)`,[hash(token),randomBytes(72),Buffer.from(commit(token,picks),'hex')])
+      await db.pool.query(`INSERT INTO normal_v1.totals(topic,positive,total)
+        SELECT key,value::int*50,50 FROM jsonb_each_text($1::jsonb)`,[flags])
+      await db.pool.query(`INSERT INTO normal_v1.choice_totals(topic,option_index,total)
+        SELECT key,value::int,50 FROM jsonb_each_text($1::jsonb)
+        UNION ALL VALUES ('setback',0,49),('setback',4,1)`,[active])
+      const checkCounters = async n => {
+        const totals = await db.pool.query('SELECT topic,positive::int,total::int FROM normal_v1.totals WHERE total>0')
+        assert.equal(totals.rowCount,Object.keys(flags).length)
+        for (const {topic,positive,total} of totals.rows) {
+          assert.equal(total,n,topic)
+          assert.equal(positive,n*flags[topic],topic)
+        }
+        const choices = await db.pool.query('SELECT topic,option_index,total::int FROM normal_v1.choice_totals')
+        const expected = Object.fromEntries(Object.entries(active).map(([id,i])=>[id+':'+i,n]))
+        expected['setback:0'] = 49
+        if (n===50) expected['setback:4'] = 1
+        assert.deepEqual(Object.fromEntries(choices.rows.map(row=>[row.topic+':'+row.option_index,row.total])),expected)
+      }
+      const before = (await call(stats,'GET')).body
+      assert.deepEqual(before.joint,jointInfo(0))
+      assert.equal(before.data.joint,undefined)
+      assert.equal(before.versionProgress,50)
+      assert.deepEqual(before.associations,[])
+      assert.deepEqual(before.data.repair,{n:50,yes:0,rate:0})
+      for (const table of [before.choices,before.choiceTotals,before.data]) {
+        for (const id of ['setback',...replaced,...added]) assert.ok(!Object.hasOwn(table,id))
+      }
+      assert.equal((await call(contribute,'POST',token,{browser:random(),salt:random(),picks})).code,400)
+      for (const wrong of [active,{...picks,setback:0},{...picks,solve:1},{...successful,repair:2}]) {
+        assert.equal((await call(record,'DELETE',token,{picks:wrong})).code,409)
+      }
+      assert.equal((await call(record,'PATCH',token)).body.linked,true)
+      await checkCounters(50)
+      const fresh = random(), salt = random()
+      await db.saveRecord(fresh,randomBytes(72),commit(salt,successful))
+      assert.deepEqual(await db.submitVote({browser:random(),picks:successful,salt},fresh),{counted:true})
+      const combined = await db.statistics()
+      assert.equal(combined.versionProgress,51)
+      assert.equal(combined.progress,51)
+      assert.equal(combined.associations.length,136)
+      assert.ok(combined.associations.every(pair=>pair.n===1 && pair.v===null))
+      for (const id of replaced) {
+        assert.equal(combined.choiceTotals[id],undefined)
+        assert.equal(combined.data[id],undefined)
+      }
+      for (const id of added) {
+        assert.equal(combined.choiceTotals[id],1)
+        assert.equal(combined.data[id],undefined)
+      }
+      assert.deepEqual(combined.data.correct,{n:51,yes:51,rate:1})
+      assert.equal(combined.choices.correct.n,51)
+      assert.deepEqual(combined.joint,jointInfo(1))
+      assert.equal(combined.data.joint,undefined)
+      const deleted = await call(record,'DELETE',token,{picks})
+      assert.equal(deleted.code,204)
+      assert.equal(deleted.headers['X-Record-Deletion'],'withdrawn')
+      assert.equal((await call(record,'DELETE',token,{picks})).headers['X-Record-Deletion'],'absent')
+      const remaining = await db.statistics()
+      assert.equal(remaining.progress,50)
+      assert.deepEqual(remaining.associations,combined.associations)
+      assert.equal(remaining.versionProgress,50)
+      for (const id of added) assert.equal(remaining.choiceTotals[id],1)
+      assert.deepEqual(remaining.joint,jointInfo(1))
+      assert.deepEqual(remaining.data.correct,{n:50,yes:50,rate:1})
+      assert.equal(remaining.choices.correct.n,50)
+      assert.equal(remaining.data.repair,undefined)
+      assert.equal(await db.forget(fresh,successful),'withdrawn')
+      await checkCounters(49)
+      const after = (await call(stats,'GET')).body
+      assert.equal(after.versionProgress,49)
+      assert.deepEqual(after.associations,[])
+      assert.deepEqual(after.data,{})
+      assert.deepEqual(after.choices,{})
+      assert.deepEqual(after.joint,jointInfo(0))
+    })
     await t.test('a linked deletion can cross below every publication threshold; a browser cannot vote again', async () => {
       // Independent 49-ballot fixture in this disposable PostgreSQL instance.
-      await db.pool.query('TRUNCATE normal_v1.totals, normal_v1.choice_totals, normal_v1.voters')
-      const picks = {...successful,repair:2,setback:setbackLast}
+      await db.pool.query('TRUNCATE normal_v1.totals, normal_v1.choice_totals, normal_v1.pair_totals, normal_v1.voters')
+      const picks = {...successful,repair:2}
       await Promise.all(Array.from({length:49},()=>db.submitVote({browser:random(),picks})))
       const before = (await call(stats,'GET')).body
       assert.equal(before.versionProgress,49)
@@ -351,17 +446,19 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.deepEqual(stored.payload,Buffer.from(payload,'base64'))
       assert.equal(stored.vote_digest.length,32)
       assert.notDeepEqual(stored.vote_digest,hash(token))
-      assert.equal(stored.vote_version,2)
+      assert.equal(stored.vote_version,4)
       assert.equal(stored.vote_digest.toString('hex'),commit(token,picks))
       assert.notEqual(stored.vote_digest.toString('hex'),commitment)
       const after = (await call(stats,'GET')).body
       assert.equal(after.versionProgress,50)
       assert.equal(after.progress,50)
+      assert.equal(after.associations.length,136)
+      assert.ok(after.associations.every(p=>p.n===50 && p.v===null && p.left!=='repair' && p.right!=='repair'))
       assert.deepEqual(after.data.joint,{n:50,yes:50,rate:1})
       assert.deepEqual(after.data.repair,{n:50,yes:0,rate:0})
       for (const [id,index] of Object.entries(picks)) {
         assert.equal(after.choices[id].counts[index],50)
-        if (id!=='setback') assert.equal(after.data[id].n,50)
+        assert.equal(after.data[id].n,50)
       }
       for (const body of [undefined,{}, {picks:{}}, {picks:{...picks,repair:0}}, {picks:{...picks,unknown:1}}]) {
         assert.equal((await call(record,'DELETE',token,body)).code,409)
@@ -378,23 +475,23 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.deepEqual((await call(contribute,'POST',undefined,{browser,picks})).body,{counted:false})
       assert.deepEqual((await call(stats,'GET')).body,before)
     })
-    await t.test('a later scoring edit or shorter option list cannot prevent removal of a v2 vote', async () => {
+    await t.test('a later scoring edit or shorter option list cannot prevent removal of a v3 vote', async () => {
       const before = await db.statistics()
       const token = random(), salt = random()
-      const picks = {...successful,setback:setbackLast,repair:2}
+      const picks = {...successful,repair:4}
       await db.saveRecord(token,randomBytes(64),commit(salt,picks))
       assert.deepEqual(await db.submitVote({browser:random(),picks,salt},token),{counted:true})
       const correct = questions.find(q=>q.id==='correct')
-      const reflection = questions.find(q=>q.id==='setback')
-      const original = correct.options, options = reflection.options
+      const repair = questions.find(q=>q.id==='repair')
+      const original = correct.options, options = repair.options
       try {
         correct.options = original.map(option=>({...option,status:'discuss'}))
-        reflection.options = options.slice(0,-1)
+        repair.options = options.slice(0,-1)
         assert.equal(db.validVote({browser:random(),picks}),false)
         assert.equal((await call(record,'DELETE',token,{picks})).code,204)
       } finally {
         correct.options = original
-        reflection.options = options
+        repair.options = options
       }
       assert.deepEqual(await db.statistics(),before)
       assert.equal(await db.readRecord(token),undefined)
@@ -402,7 +499,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
     await t.test('failed binding or withdrawal rolls back record, marker, counters and singletons', async () => {
       const before = await db.statistics()
       const token = random(), other = random()
-      const picks = {correct:3,odds:0,setback:1}
+      const picks = {correct:3,odds:0,hobby:1}
       const vote = {browser:random(),picks,salt:random()}
       await db.saveRecord(token,randomBytes(72),commit(vote.salt,picks))
       await db.saveRecord(other,randomBytes(72),commit(vote.salt,picks))
@@ -495,7 +592,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
         const response = await call(handler,options.method,null,body,Object.fromEntries(url.searchParams),headers)
         return new Response(JSON.stringify(response.body),{status:response.code,headers:response.headers})
       })
-      const answers = {correct:{choice:1,note:'private text'},promise:{choice:0},repair:{choice:3}}
+      const answers = {correct:{choice:1,note:'private text'},promise:{choice:0},repair:{choice:3},improve:{choice:4}}
       const saved = await vault.archive(answers,'choice')
       assert.deepEqual(Object.keys(requests.at(-1).body).sort(),['commitment','payload'])
       assert.equal(requests.at(-1).body.commitment,commit(saved.salt,saved.picks))
@@ -508,7 +605,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.equal((await vault.metadata(saved.key)).linked,true)
       assert.equal((await vault.renew(saved.key)).created,saved.created)
       assert.equal(await vault.remove(saved.key),'withdrawn')
-      assert.deepEqual(requests.at(-1).body,{picks:{correct:1,promise:0,repair:3}})
+      assert.deepEqual(requests.at(-1).body,{picks:{correct:1,promise:0,repair:3,improve:4}})
       assert.deepEqual(await db.statistics(),before)
       assert.equal(vault.getKeys().length,0)
       local = browserA
@@ -521,16 +618,98 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       const wire = JSON.stringify(requests)
       for (const secret of [saved.key,unlinked.key,'private text']) assert.ok(!wire.includes(secret))
     })
+    await t.test('pair thresholds count actual joint answers, old v3 withdrawals leave pairs unchanged', async () => {
+      await db.pool.query('TRUNCATE normal_v1.totals, normal_v1.choice_totals, normal_v1.pair_totals, normal_v1.voters')
+      const columns = await db.pool.query(`SELECT column_name FROM information_schema.columns
+        WHERE table_schema='normal_v1' AND table_name='pair_totals' ORDER BY ordinal_position`)
+      assert.deepEqual(columns.rows.map(x=>x.column_name),['topic','other_topic','option_index','other_index','total'])
+      const send = picks=>db.submitVote({browser:random(),picks})
+      const picks = {welcome:2,inquiry:2}
+      // Both categories qualify. The association is between actual choices,
+      // not the two binary results, which have no variation here.
+      await Promise.all(Array.from({length:49},(_,i)=>send(i<25?{inquiry:0,welcome:0}:picks)))
+      await send({inquiry:1,welcome:4})
+      await send({welcome:3,inquiry:4})
+      await send({inquiry:2})
+      await send({promise:0,repair:1})
+      const before = await db.statistics()
+      assert.deepEqual(before.associations,[{left:'inquiry',right:'welcome',n:49,v:null}])
+      assert.equal(before.choices.inquiry.n,52)
+      assert.equal(before.choices.welcome.n,51)
+      const token = random(), salt = random()
+      await db.saveRecord(token,randomBytes(64),commit(salt,picks))
+      const vote = {browser:random(),picks,salt}
+      assert.deepEqual(await db.submitVote(vote,token),{counted:true})
+      assert.deepEqual(await db.submitVote(vote,token),{counted:false})
+      const after = (await call(stats,'GET')).body
+      assert.deepEqual(after.associations,[{left:'inquiry',right:'welcome',n:50,v:1}])
+      assert.deepEqual((await db.pool.query(`SELECT option_index,other_index,total::int
+        FROM normal_v1.pair_totals ORDER BY option_index`)).rows,[
+        {option_index:0,other_index:0,total:25},{option_index:2,other_index:2,total:25},
+      ])
+      // A linked development v3 record contributed to identical option cells
+      // but predates pair collection. Only legacy counters may be decremented.
+      const old = random()
+      await db.pool.query(`INSERT INTO normal_v1.records(token,payload,vote_digest,vote_version)
+        VALUES ($1,$2,$3,3)`,[hash(old),randomBytes(64),Buffer.from(commit(old,picks),'hex')])
+      await db.pool.query(`UPDATE normal_v1.totals SET total=total+1, positive=positive+1
+        WHERE topic IN ('sample','sample:v3','inquiry','welcome');
+        UPDATE normal_v1.choice_totals SET total=total+1
+        WHERE topic IN ('inquiry','welcome') AND option_index=2`)
+      assert.equal((await db.statistics()).progress,after.progress+1)
+      assert.equal(await db.forget(old,picks),'withdrawn')
+      assert.deepEqual(await db.statistics(),after)
+      assert.equal(await db.forget(token,picks),'withdrawn')
+      assert.deepEqual(await db.statistics(),before)
+    })
+    await t.test('pair write errors and missing cells roll back every part of a linked vote or withdrawal',async ()=>{
+      const before = await db.statistics()
+      const picks = {hobby:1,inquiry:0,welcome:0}
+      const vote = {browser:random(),salt:random(),picks}
+      const token = random()
+      await db.saveRecord(token,randomBytes(64),commit(vote.salt,picks))
+      await db.pool.query("ALTER TABLE normal_v1.pair_totals ADD CONSTRAINT simulate_failure CHECK (topic <> 'hobby')")
+      await assert.rejects(db.submitVote(vote,token),{code:'23514'})
+      assert.equal((await db.readRecord(token)).linked,false)
+      assert.deepEqual(await db.statistics(),before)
+      await db.pool.query('ALTER TABLE normal_v1.pair_totals DROP CONSTRAINT simulate_failure')
+      assert.deepEqual(await db.submitVote(vote,token),{counted:true})
+      const after = await db.statistics()
+      assert.equal(after.associations.length,3)
+      // Drop one singleton to check that an incomplete rollback cannot
+      // silently delete the record or decrement any of the remaining cells.
+      await db.pool.query("DELETE FROM normal_v1.pair_totals WHERE topic='hobby' AND other_topic='welcome'")
+      const incomplete = await db.statistics()
+      await assert.rejects(db.forget(token,picks),/Missing pair totals/)
+      assert.equal((await db.readRecord(token)).linked,true)
+      assert.deepEqual(await db.statistics(),incomplete)
+      await db.pool.query("INSERT INTO normal_v1.pair_totals VALUES ('hobby','welcome',1,0,1)")
+      assert.deepEqual(await db.statistics(),after)
+      assert.equal(await db.forget(token,picks),'withdrawn')
+      assert.deepEqual(await db.statistics(),before)
+    })
   } finally { await db.pool.end() }
 })
 
-test('active criteria match the immutable v2 counter definitions; use a new version for scoring changes', async () => {
-  const {v2Rules,v2Joint} = await import('../server/db.mjs')
-  assert.equal(currentJoint,v2Joint)
-  assert.deepEqual(conditions.map(q=>q.id).sort(),Object.keys(v2Rules).sort())
+test('active criteria match v3 and retain the exact v2 counters for withdrawals', async () => {
+  const {v2Rules,v2Joint,v3Rules,v3Joint} = await import('../server/db.mjs')
+  assert.equal(jointIds.length,17)
+  assert.equal(questions.length,18)
+  assert.deepEqual(questions.filter(q=>!jointIds.includes(q.id)).map(q=>q.id),['repair'])
+  assert.equal(currentJoint,v3Joint)
+  assert.equal(v2Joint,'joint:v2:' + legacyIds.filter(id=>id!=='route').concat('promise').sort().join(','))
+  for (const id of replaced) {
+    assert.deepEqual(v2Rules[id],[1,1,0,null])
+    assert.equal(v3Rules[id],undefined)
+  }
+  assert.deepEqual(v3Rules.improve,[1,1,0,null,null])
+  for (const id of preferences) assert.deepEqual(v3Rules[id],[1,1,1,0,null])
+  for (const id of added) assert.equal(v2Rules[id],undefined)
+  assert.deepEqual(conditions.map(q=>q.id).sort(),Object.keys(v3Rules).sort())
   for (const q of conditions) {
-    assert.ok(Object.isFrozen(v2Rules[q.id]))
+    assert.ok(Object.isFrozen(v3Rules[q.id]))
+    if (!added.includes(q.id)) assert.deepEqual(v3Rules[q.id],v2Rules[q.id])
     const observed = q.options.map((_,choice)=>classify({promise:{choice:0},[q.id]:{choice}})[q.id])
-    assert.deepEqual(observed,v2Rules[q.id],q.id)
+    assert.deepEqual(observed,v3Rules[q.id],q.id)
   }
 })

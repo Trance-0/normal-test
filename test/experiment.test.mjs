@@ -2,12 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { allIds, classify, currentJoint, jointIds, legacyIds, projection, publishedStats, summarize } from '../lib/experiment.mjs'
-import { picked, fromPicks } from '../lib/answers.mjs'
-import { questions } from '../lib/model.mjs'
+import { picked, fromPicks, sections } from '../lib/answers.mjs'
+import { activeQuestions, questions, reportQuestions } from '../lib/model.mjs'
 import { validVote } from '../server/db.mjs'
 import { seal, unseal } from '../lib/vault.mjs'
 
-const setbackLast = questions.find(q=>q.id==='setback').options.length-1
+const replacements = {solve:'improve',curiosity:'inquiry',decision:'judgment',coping:'regulate',open:'welcome'}
+const oldCore = legacyIds.filter(id=>id!=='route').concat('promise')
 
 test('site proportions and joint rate each have their own 50-answer threshold', () => {
   const [first, second] = allIds
@@ -34,13 +35,17 @@ test('site proportions and joint rate each have their own 50-answer threshold', 
 })
 
 test('current and legacy ballots have distinct 17-question cores, with no reflection or follow-up', () => {
-  const expected = legacyIds.filter(id=>id!=='route').concat('promise')
+  const expected = oldCore.map(id=>replacements[id] ?? id)
   assert.equal(expected.length,17)
   assert.deepEqual([...jointIds].sort(),expected.sort())
   assert.deepEqual([...allIds].sort(),[...expected,'repair'].sort())
-  assert.equal(currentJoint, 'joint:v2:' + expected.join(','))
+  assert.deepEqual(questions.map(q=>q.id).sort(),[...allIds].sort())
+  assert.deepEqual(activeQuestions({}).map(q=>q.id).sort(),expected)
+  assert.deepEqual(activeQuestions({promise:{choice:0}}).map(q=>q.id).sort(),[...allIds].sort())
+  assert.equal(currentJoint, 'joint:v3:' + expected.join(','))
   const rates = Object.fromEntries(jointIds.map(id=>[id,1]))
-  assert.equal(projection({...rates,repair:0,setback:0,route:0}).probability,1)
+  assert.equal(projection({...rates,repair:0,setback:0,route:0,solve:0}).probability,1)
+  assert.equal(projection({...rates,improve:0}).probability,0)
   assert.equal(projection({...rates,promise:0}).probability,0)
   const browser = randomBytes(32).toString('hex')
   assert.equal(validVote({browser,answers:rates}),false)
@@ -50,20 +55,64 @@ test('current and legacy ballots have distinct 17-question cores, with no reflec
   assert.equal(validVote({browser,picks:old}),false)
 })
 
-test('option counts are separate from legacy conditions and include unknown and unscored selections', () => {
+test('updated questions and both archived versions keep separate identities within the same sections', () => {
+  for (const [old,current] of Object.entries(replacements)) {
+    const sectionsFor = id => sections.filter(section=>section.ids.includes(id)).map(section=>section.slug)
+    assert.equal(sectionsFor(current).length,1)
+    assert.deepEqual(sectionsFor(old),sectionsFor(current))
+    for (const version of [1,2,3]) {
+      const ids = reportQuestions({},version).map(q=>q.id)
+      assert.equal(ids.includes(old),version<3)
+      assert.equal(ids.includes(current),version===3)
+    }
+    const browser = randomBytes(32).toString('hex')
+    assert.deepEqual(picked({[old]:{choice:0},[current]:{choice:4}}),{[current]:4})
+    assert.equal(validVote({browser,picks:{[old]:0,[current]:4}}),false)
+    assert.equal(validVote({browser,picks:{[current]:4}}),true)
+    assert.equal(validVote({browser,picks:{[current]:5}}),false)
+  }
+})
+
+test('retired totals cannot publish new options, results or joint rates', () => {
+  const oldJoint = 'joint:v2:' + [...oldCore].sort().join(',')
+  const stats = publishedStats([
+    { topic:'sample', total:'260' },
+    { topic:'sample:v2', total:'200' },
+    { topic:'sample:v3', total:'50' },
+    ...Object.keys(replacements).flatMap(topic=>[
+      { topic, total:'200', positive:'150' },
+      { topic, option_index:0, total:'150' },
+    ]),
+    { topic:'improve', total:'49', positive:'48' },
+    { topic:'improve', option_index:0, total:'48' },
+    { topic:'improve', option_index:2, total:'1' },
+    { topic:'improve', option_index:4, total:'1' },
+    { topic:oldJoint, total:'200', positive:'100' },
+    { topic:currentJoint, total:'49', positive:'10' },
+  ])
+  assert.equal(stats.progress,260)
+  assert.equal(stats.versionProgress,250)
+  assert.deepEqual(stats.choiceTotals,{improve:50})
+  assert.deepEqual(stats.choices,{improve:{n:50,counts:[48,0,1,0,1]}})
+  assert.deepEqual(stats.data,{})
+  assert.equal(stats.joint.n,49)
+})
+
+test('option counts include unknown choices but never expose retired reflection totals or distributions', () => {
   const stats = publishedStats([
     { topic: 'hobby', total:'90', positive:'55' },
     { topic: 'hobby', option_index:0, total:'49' },
     { topic: 'correct', option_index:0, total:'39' },
     { topic: 'correct', option_index:3, total:'11' },
-    { topic: 'setback', option_index:setbackLast, total:'50' },
-    { topic: 'setback', option_index:setbackLast+1, total:'1000' },
+    { topic: 'correct', option_index:4, total:'1000' },
+    { topic: 'setback', option_index:0, total:'50' },
+    { topic: 'setback', option_index:4, total:'1000' },
+    { topic: 'setback', total:'100', positive:'75' },
     { topic: 'retired', option_index:0, total:'60' },
   ])
-  assert.deepEqual(stats.choiceTotals, {hobby:49, correct:50, setback:50})
+  assert.deepEqual(stats.choiceTotals, {hobby:49, correct:50})
   assert.deepEqual(stats.choices, {
     correct:{n:50, counts:[39,0,0,11]},
-    setback:{n:50, counts:[...Array(setbackLast).fill(0),50]},
   })
   assert.deepEqual(stats.data,{hobby:{n:90, yes:55, rate:55/90}})
 })
@@ -105,10 +154,10 @@ test('votes have a fixed format and exclude notes, unknowns, and empty ballots',
 test('new votes accept only selected, active options, never notes or labels', () => {
   const browser = randomBytes(32).toString('hex')
   const picks = picked({
-    hobby:{choice:3}, correct:{note:'private',essayOutcome:1}, setback:{choice:setbackLast},
-    route:{attempted:true}, promise:{choice:4}, repair:{choice:0},
+    hobby:{choice:3}, correct:{note:'private',essayOutcome:1}, setback:{choice:0},
+    route:{attempted:true}, promise:{choice:4}, repair:{choice:0}, solve:{choice:0},
   })
-  assert.deepEqual(picks, {hobby:3,setback:setbackLast,promise:4})
+  assert.deepEqual(picks, {hobby:3,promise:4})
   assert.equal(validVote({browser,picks}),true)
   assert.deepEqual(picked(fromPicks(picks)), picks)
   const flags = classify(fromPicks(picks))
@@ -117,22 +166,26 @@ test('new votes accept only selected, active options, never notes or labels', ()
   assert.equal(flags.promise,null)
   assert.equal(flags.repair,null)
   assert.ok(!Object.hasOwn(flags,'setback'))
-  for (const picks of [{correct:3},{setback:setbackLast},{promise:0,repair:1}])
+  for (const picks of [{correct:3},{promise:0,repair:1},{improve:4}])
     assert.ok(validVote({browser,picks}))
   for (const picks of [null, [], {}, {repair:0}, {promise:4,repair:1}, {correct:1.1},
     {unknown:0},{correct:-1},{correct:'0'},{correct:0,note:'x'},{correct:null},
-    {correct:{choice:0}},{route:0},{promise:5},{promise:0,repair:5},{setback:setbackLast+1}])
+    {solve:0},{solve:1,improve:0},{improve:5},
+    {correct:{choice:0}},{route:0},{promise:5},{promise:0,repair:5},{setback:0},{correct:0,setback:4}])
     assert.equal(validVote({browser,picks}),false)
   assert.equal(validVote({browser,picks,answers:flags}),false)
 })
 
-test('hidden follow-ups and former route answers never supply a result', () => {
+test('hidden follow-ups and retired answers never supply a result', () => {
   for (const promise of [undefined,{choice:4}]) {
-    const stale = {promise, repair:{choice:0}, route:{completed:true}}
+    const stale = {promise, repair:{choice:0}, route:{completed:true}, setback:{choice:1},solve:{choice:1}}
     const results = classify(stale)
     assert.equal(results.promise,null)
     assert.equal(results.repair,null)
     assert.ok(!Object.hasOwn(results,'route'))
+    assert.ok(!Object.hasOwn(results,'solve'))
+    assert.equal(results.improve,null)
+    assert.ok(!Object.hasOwn(results,'setback'))
     assert.deepEqual(picked(stale),promise ? {promise:4} : {})
   }
   for (const promise of [0,1,2,3]) {
@@ -145,13 +198,13 @@ test('hidden follow-ups and former route answers never supply a result', () => {
   }
 })
 
-test('course participation and helping others include both ways to qualify, a new factor needs verification', () => {
+test('course participation and independent improvements include both ways to qualify, a new factor needs verification', () => {
   for (const [id, expected] of Object.entries({
     education: [1, 1, 0, null],
-    solve: [1, 1, 0, null],
+    improve: [1, 1, 0, null, null],
     blindspot: [1, 0, 0, null],
   })) {
-    assert.deepEqual([0,1,2,3].map(choice => classify({ [id]:{choice} })[id]), expected)
+    assert.deepEqual(expected.map((_,choice) => classify({ [id]:{choice} })[id]), expected)
     for (const essayOutcome of [0, 1, null]) {
       const flags = classify({ [id]: {note:'private example', essayOutcome} })
       assert.equal(flags[id], essayOutcome)
@@ -160,16 +213,16 @@ test('course participation and helping others include both ways to qualify, a ne
   }
 })
 
-test('every essay at the textarea limit fits a single encrypted record, including three-byte characters and emoji', async () => {
+test('legacy essays at the old textarea limit fit a single encrypted record, including three-byte characters and emoji', async () => {
   const key = randomBytes(32).toString('hex')
   // HTML maxlength counts UTF-16 code units. Every ordinary BMP character uses <=3 UTF-8 bytes.
   for (const note of ['言'.repeat(300), '📫'.repeat(150), ('"\\\n').repeat(100)]) {
     assert.equal(note.length, 300)
-    const answers = Object.fromEntries(questions.map(q => [
+    const answers = Object.fromEntries(reportQuestions({},1).map(q => [
       q.id, q.type === 'math' ? {choice:1} : q.type === 'route' ? {completed:true, attempted:true} :
         q.type === 'reflection' ? {note} : {note, essayOutcome:null},
     ]))
-    const report = { answers, mode:'essay', version:2 }
+    const report = { answers, mode:'essay', version:1 }
     const payload = await seal(key, report)
     assert.ok(Buffer.byteLength(payload, 'base64') <= 16384)
     assert.deepEqual(await unseal(key, payload), report)

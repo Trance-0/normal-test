@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { archive, contribute, contributed, getKeys, metadata, MissingRecordError, remove, renew,
   reportSession, restore, seal, submitReport, subscribeRecords, subscribeStats, timeRemaining, unseal } from '../lib/vault.mjs'
 import { validVote } from '../server/db.mjs'
-import { questions, report, reportQuestions } from '../lib/model.mjs'
+import { report, reportQuestions } from '../lib/model.mjs'
 
 function browser(t) {
   const local = new Map()
@@ -68,9 +68,9 @@ test('browser storage and anonymous aggregation use separate keys and payloads',
   assert.notEqual(first.salt, second.salt)
   assert.equal(records.size, 2)
   assert.equal(getKeys().length, 2)
-  assert.deepEqual(await restore(first.key), {answers, mode:'choice', version:2})
+  assert.deepEqual(await restore(first.key), {answers, mode:'choice', version:3})
   // Existing v1 records keep both their access token and encryption format.
-  const legacy = { answers:{route:{completed:true},setback:{note:'legacy'}}, mode:'essay', version:1 }
+  const legacy = { answers:{route:{completed:true},setback:{note:'legacy'},solve:{choice:0}}, mode:'essay', version:1 }
   const oldStore = records.get(requests[0].headers.Authorization)
   oldStore.payload = await seal(first.key,legacy)
   const restored = await restore(first.key)
@@ -78,7 +78,8 @@ test('browser storage and anonymous aggregation use separate keys and payloads',
   const oldRows = report(restored.answers,reportQuestions(restored.answers,restored.version))
   assert.equal(oldRows.find(q=>q.id==='route').status,'observed')
   assert.equal(oldRows.find(q=>q.id==='setback').status,'private')
-  assert.ok(!oldRows.some(q=>q.id==='promise' || q.id==='repair'))
+  assert.equal(oldRows.find(q=>q.id==='solve').status,'record')
+  assert.ok(!oldRows.some(q=>q.id==='promise' || q.id==='repair' || q.id==='improve'))
   await remove(first.key)
   assert.equal(records.size, 1)
   assert.equal(getKeys().length, 1)
@@ -95,13 +96,13 @@ test('browser storage and anonymous aggregation use separate keys and payloads',
   assert.deepEqual(await contribute(answers),{counted:false})
   assert.equal(requests.some(req => req.path === '/api/contribute'),false)
   local.set('normal.v1.voted',String(Date.now()-31*86400000))
-  const setback = questions.find(q=>q.id==='setback').options.length-1
-  await contribute({...answers,hobby:{choice:3},setback:{choice:setback},education:{note:'essay',essayOutcome:0}})
+  await assert.rejects(contribute({setback:{choice:2}}),/没有可统计的选项/)
+  await contribute({...answers,hobby:{choice:3},setback:{choice:1},education:{note:'essay',essayOutcome:0}})
   assert.equal(requests.at(-1).path, '/api/contribute')
   assert.notEqual(local.get('normal.v1.device'),marker)
   const body = JSON.parse(requests.at(-1).body)
-  assert.deepEqual(body,{browser:local.get('normal.v1.device'), picks:{correct:0,hobby:3,setback}})
-  assert.deepEqual(await contribute({setback:{choice:2}}),{counted:false})
+  assert.deepEqual(body,{browser:local.get('normal.v1.device'), picks:{correct:0,hobby:3}})
+  assert.deepEqual(await contribute({correct:{choice:2}}),{counted:false})
   assert.equal(requests.filter(req=>req.path==='/api/contribute').length,1)
   for (const secret of [first.key, second.key, first.salt, second.salt, answers.correct.note]) {
     assert.equal(JSON.stringify(requests).includes(secret), false)
@@ -184,7 +185,7 @@ test('saving binds an immutable snapshot, then voting discloses the nonce only w
   assert.deepEqual(Object.keys(save.body).sort(),['commitment','payload'])
   assert.equal(save.body.commitment,sha256(record.salt+':{"correct":0,"hobby":3}'))
   const picks = {correct:0,hobby:3}
-  assert.deepEqual((await unseal(record.key,save.body.payload)).picks,picks)
+  assert.deepEqual(await unseal(record.key,save.body.payload),{answers,mode:'choice',version:3,picks})
   assert.deepEqual(vote.body,{browser:local.get('normal.v1.device'),picks,salt:record.salt})
   assert.equal(validVote(vote.body,true),true)
   assert.equal(validVote(vote.body,false),false)
@@ -266,9 +267,41 @@ test('old local dates cannot erase remotely renewed records, even when temporari
   assert.equal(requests.at(-1).headers.Authorization,requests[0].headers.Authorization)
   local.clear()
   queue({...renewed,payload},absent())
-  assert.deepEqual(await restore(' '+key.toUpperCase()+' '),{answers,mode:'choice',version:2})
+  assert.deepEqual(await restore(' '+key.toUpperCase()+' '),{answers,mode:'choice',version:3})
   assert.deepEqual(getKeys(),[{key,...renewed}])
   await assert.rejects(metadata(key),MissingRecordError)
+  assert.deepEqual(getKeys(),[])
+})
+
+test('a linked v2 archive retains its retired choice for display and withdrawal only',async t => {
+  const {requests,queue,stats} = fakeServer(t)
+  const key = 'b'.repeat(64)
+  const answers = {promise:{choice:0},repair:{choice:1},setback:{choice:2},solve:{choice:0}}
+  const data = {answers,mode:'choice',version:2}
+  const picks = {promise:0,repair:1,setback:2,solve:0}
+  const payload = await seal(key,{...data,picks})
+  const linked = {...meta,payload,linked:true}
+  queue(linked,linked,deletion('withdrawn'))
+  const restored = await restore(key)
+  assert.deepEqual(restored,data)
+  const archived = reportQuestions(restored.answers,restored.version)
+  assert.ok(archived.some(q=>q.id==='repair'))
+  assert.equal(archived.find(q=>q.id==='solve').title,'上次别人试了几次都没解决，你帮上忙了吗？')
+  assert.ok(!archived.some(q=>q.id==='improve'))
+  assert.equal(report(restored.answers,archived).find(row=>row.id==='setback').status,'unscored')
+  const preview = reportQuestions(answers,3)
+  assert.ok(!preview.some(q=>q.id==='setback'||q.id==='improve'))
+  assert.ok(preview.some(q=>q.id==='solve'))
+  const current = reportQuestions({...answers,improve:{choice:4}},3)
+  assert.ok(!current.some(q=>q.id==='solve'))
+  assert.ok(current.some(q=>q.id==='improve'))
+  assert.equal(validVote({browser:'1'.repeat(64),picks}),false)
+  assert.equal(validVote({browser:'1'.repeat(64),picks,salt:'2'.repeat(64)},true),false)
+  assert.equal(await remove(key),'withdrawn')
+  assert.deepEqual(requests.map(r=>r.method),['GET','GET','DELETE'])
+  assert.ok(requests.every(r=>r.path==='/api/record'))
+  assert.deepEqual(requests.at(-1).body,{picks})
+  assert.deepEqual(stats,['normal:stats'])
   assert.deepEqual(getKeys(),[])
 })
 
@@ -282,7 +315,7 @@ test('deletion withdraws the original picks, retains the key on conflicts and ne
   // The model may change after submission. DELETE must use the frozen picks,
   // never reclassify the raw answers or trust mutable browser state.
   const picks = {correct:1}
-  const linked = {...meta,linked:true,payload:await seal(key,{answers,mode:'choice',version:2,picks})}
+  const linked = {...meta,linked:true,payload:await seal(key,{answers,mode:'choice',version:3,picks})}
   queue({...linked,payload:'bad'},linked,status(409),linked,status(503),linked,status(200))
   await assert.rejects(remove(key),/无法解密/)
   assert.equal(requests.at(-1).method,'GET')

@@ -1,7 +1,8 @@
 import pg from 'pg'
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { legacyIds, publishedStats } from '../lib/experiment.mjs'
+import { legacyIds, publishedStats, voteVersion } from '../lib/experiment.mjs'
 import { validPicks } from '../lib/answers.mjs'
+import { pairedChoices, publishedAssociations } from './associations.mjs'
 
 const cap = Number(process.env.MAX_RECORDS || 15000)
 if (!Number.isSafeInteger(cap) || cap < 1 || cap > 15000) throw Error('MAX_RECORDS must be 1..15000')
@@ -57,6 +58,14 @@ const schema = `
   CREATE TABLE IF NOT EXISTS normal_v1.choice_totals (
     topic text NOT NULL, option_index integer NOT NULL CHECK (option_index >= 0),
     total bigint NOT NULL CHECK (total > 0), PRIMARY KEY(topic, option_index)
+  );
+  CREATE TABLE IF NOT EXISTS normal_v1.pair_totals (
+    topic text NOT NULL, other_topic text NOT NULL,
+    option_index integer NOT NULL CHECK (option_index >= 0),
+    other_index integer NOT NULL CHECK (other_index >= 0),
+    total bigint NOT NULL CHECK (total > 0),
+    CHECK (topic COLLATE "C" < other_topic),
+    PRIMARY KEY(topic, other_topic, option_index, other_index)
   );`
 let ready
 export async function init() {
@@ -129,11 +138,14 @@ export async function forget(token, picks) {
       WHERE token=$1 RETURNING vote_digest,vote_version,expires > clock_timestamp() AS active`, [hash(token)])
     if (!rows[0]?.active) return 'absent'
     if (rows[0].vote_version == null) return 'deleted'
-    if (rows[0].vote_version !== 2 || !validV2Picks(picks) ||
+    const paired = rows[0].vote_version === pairedVersion
+    const ballot = ballots.get(paired ? 3 : rows[0].vote_version)
+    if (!ballot || !validVersionPicks(picks,ballot) ||
         !timingSafeEqual(rows[0].vote_digest,ballotDigest(token,picks))) {
       throw new BallotConflict()
     }
-    await withdraw(client, ballotTotals({picks}), picks)
+    await withdraw(client, ballotTotals({picks},ballot), picks)
+    if (paired) await updatePairs(client,pairedChoices(picks,ballot),true)
     return 'withdrawn'
   })
 }
@@ -144,7 +156,7 @@ export function validVote(vote, linked = false) {
       !Object.hasOwn(vote,'browser') || Object.keys(vote).length !== (linked ? 3 : 2) ||
       !validSecret(vote.browser)) return false
   if (linked && (!Object.hasOwn(vote,'salt') || !validSecret(vote.salt) || !Object.hasOwn(vote,'picks'))) return false
-  if (Object.hasOwn(vote,'picks')) return validPicks(vote.picks) && validV2Picks(vote.picks)
+  if (Object.hasOwn(vote,'picks')) return validPicks(vote.picks) && validVersionPicks(vote.picks,currentBallot)
   if (!Object.hasOwn(vote,'answers')) return false
   const { answers } = vote
   return !!answers && typeof answers === 'object' && !Array.isArray(answers) &&
@@ -172,39 +184,57 @@ export async function saveRecord(token, payload, commitment) {
 }
 
 // Historical counter definitions must survive future changes to the live
-// questionnaire. Add a new version for changed scoring; keep v2 for removal.
+// questionnaire. Add a new version for changed scoring; retain all earlier
+// definitions for withdrawals. Only unchanged criteria can share a topic.
 const common = Object.freeze([1,1,0,null])
-export const v2Rules = Object.freeze({
-  correct:Object.freeze([1,0,0,null]), hobby:common, curiosity:common, education:common,
-  solve:common, value:common, trust:common, group:common, contact:common, open:common,
-  decision:common, blindspot:Object.freeze([1,0,0,null]), odds:Object.freeze([0,1,0,0]),
-  cost:Object.freeze([0,0,1,0]), coping:common, boundary:Object.freeze([1,1,1,0]),
+const sharedRules = Object.freeze({
+  correct:Object.freeze([1,0,0,null]), hobby:common, education:common,
+  value:common, trust:common, group:common, contact:common,
+  blindspot:Object.freeze([1,0,0,null]), odds:Object.freeze([0,1,0,0]),
+  cost:Object.freeze([0,0,1,0]), boundary:Object.freeze([1,1,1,0]),
   promise:Object.freeze([1,0,0,0,null]), repair:Object.freeze([1,1,0,null,null]),
 })
-const v2Ids = Object.keys(v2Rules)
-const v2Core = v2Ids.filter(id=>id!=='repair').sort()
-export const v2Joint = 'joint:v2:' + v2Core.join(',')
-function validV2Picks(picks) {
+export const v2Rules = Object.freeze({
+  ...sharedRules,solve:common,curiosity:common,decision:common,coping:common,open:common,
+})
+const firstAction = Object.freeze([1,1,1,0,null])
+export const v3Rules = Object.freeze({
+  ...sharedRules,improve:Object.freeze([1,1,0,null,null]),
+  inquiry:firstAction,judgment:firstAction,regulate:firstAction,welcome:firstAction,
+})
+function defineBallot(version,rules) {
+  const ids = Object.keys(rules)
+  const core = ids.filter(id=>id!=='repair').sort()
+  return {version,rules,ids,core,joint:'joint:v'+version+':'+core.join(','),sample:'sample:v'+version}
+}
+const ballots = new Map([[2,defineBallot(2,v2Rules)],[3,defineBallot(3,v3Rules)]])
+const currentBallot = ballots.get(voteVersion)
+// Counter format 4 adds pair totals to questionnaire 3. A pre-pair v3
+// withdrawal must never decrement cells contributed by a newer visitor.
+const pairedVersion = 4
+export const v2Joint = ballots.get(2).joint
+export const v3Joint = ballots.get(3).joint
+function validVersionPicks(picks,{version,rules}) {
   if (!picks || typeof picks !== 'object' || Array.isArray(picks)) return false
   const keys = Object.keys(picks)
   if (keys.includes('repair') && (!keys.includes('promise') || picks.promise >= 4)) return false
   // The unscored reflection contributes only its original option index.
   return !!keys.length && keys.every(id => Number.isInteger(picks[id]) && picks[id]>=0 &&
-    (id==='setback' ? picks[id]<=2147483647 : Object.hasOwn(v2Rules,id) && picks[id]<v2Rules[id].length))
+    (version===2 && id==='setback' ? picks[id]<=2147483647 : Object.hasOwn(rules,id) && picks[id]<rules[id].length))
 }
 
 // Use the same counter set for counting and undoing a contribution.
-function ballotTotals(vote) {
+function ballotTotals(vote,ballot=currentBallot) {
   const modern = Object.hasOwn(vote,'picks')
-  const flags = modern ? Object.fromEntries(v2Ids.map(id=>[id,v2Rules[id][vote.picks[id]]])) : vote.answers
-  const ids = modern ? v2Ids : legacyIds
+  const ids = modern ? ballot.ids : legacyIds
+  const flags = modern ? Object.fromEntries(ids.map(id=>[id,ballot.rules[id][vote.picks[id]]])) : vote.answers
   const entries = ids.filter(id => flags[id] != null).map(id => [id, flags[id]])
-  const required = modern ? v2Core : legacyIds
+  const required = modern ? ballot.core : legacyIds
   if (required.every(id => flags[id] != null)) {
-    entries.push([modern ? v2Joint : 'joint', Number(required.every(id => flags[id] === 1))])
+    entries.push([modern ? ballot.joint : 'joint', Number(required.every(id => flags[id] === 1))])
   }
   entries.push(['sample',1])
-  if (modern) entries.push(['sample:v2',1])
+  if (modern) entries.push([ballot.sample,1])
   return Object.fromEntries(entries)
 }
 
@@ -227,11 +257,45 @@ async function withdraw(client, totals, picks) {
   if (removed.rowCount+reduced.rowCount !== Object.keys(picks).length) throw Error('Missing choice totals')
 }
 
+// Send just one small object to PostgreSQL. Form unordered pairs on the
+// server under the same aggregate lock and transaction as the other totals.
+const pairInput = `WITH choices AS (
+    SELECT key AS topic,value::integer AS idx FROM jsonb_each_text($1::jsonb)
+  ), pairs AS (
+    SELECT a.topic,b.topic AS other_topic,a.idx AS option_index,b.idx AS other_index
+    FROM choices a JOIN choices b ON a.topic COLLATE "C" < b.topic
+  )`
+const pairMatch = `t.topic=p.topic AND t.other_topic=p.other_topic AND
+  t.option_index=p.option_index AND t.other_index=p.other_index`
+async function updatePairs(client,choices,undo=false) {
+  const count = Object.keys(choices).length
+  if (count<2) return
+  if (!undo) {
+    await client.query(pairInput+`
+      INSERT INTO normal_v1.pair_totals(topic,other_topic,option_index,other_index,total)
+      SELECT topic,other_topic,option_index,other_index,1 FROM pairs
+      ON CONFLICT (topic,other_topic,option_index,other_index)
+      DO UPDATE SET total=normal_v1.pair_totals.total+1`,[choices])
+    return
+  }
+  // Both writes use the same snapshot and affect disjoint sets of cells.
+  const {rows} = await client.query(pairInput+`, removed AS (
+      DELETE FROM normal_v1.pair_totals t USING pairs p
+      WHERE ${pairMatch} AND t.total=1 RETURNING 1
+    ), reduced AS (
+      UPDATE normal_v1.pair_totals t SET total=t.total-1 FROM pairs p
+      WHERE ${pairMatch} AND t.total>1 RETURNING 1
+    )
+    SELECT ((SELECT count(*) FROM removed)+(SELECT count(*) FROM reduced))::int AS affected`,[choices])
+  if (rows[0].affected !== count*(count-1)/2) throw Error('Missing pair totals')
+}
+
 export async function submitVote(vote, token) {
   if (!validVote(vote,Boolean(token))) throw TypeError('Invalid vote')
   const totals = ballotTotals(vote)
   const modern = Object.hasOwn(vote,'picks')
   const picks = modern ? JSON.stringify(vote.picks) : null
+  const choices = modern ? pairedChoices(vote.picks,currentBallot) : null
   const marker = hash('v1:' + vote.browser)
   const record = token && hash(token)
   const digest = token && ballotDigest(token,vote.picks)
@@ -254,7 +318,7 @@ export async function submitVote(vote, token) {
     const once = await client.query(`INSERT INTO normal_v1.voters(token) VALUES ($1)
       ON CONFLICT (token) DO NOTHING`, [marker])
     if (!once.rowCount) return { counted:false }
-    if (record) await client.query('UPDATE normal_v1.records SET vote_digest=$2,vote_version=2 WHERE token=$1', [record,digest])
+    if (record) await client.query('UPDATE normal_v1.records SET vote_digest=$2,vote_version=$3 WHERE token=$1', [record,digest,pairedVersion])
     await client.query('SELECT pg_advisory_xact_lock(7759003)')
     await client.query(`INSERT INTO normal_v1.totals(topic,positive,total)
       SELECT key, value::int, 1 FROM jsonb_each_text($1::jsonb) ORDER BY key
@@ -265,6 +329,7 @@ export async function submitVote(vote, token) {
         SELECT key, value::int, 1 FROM jsonb_each_text($1::jsonb) ORDER BY key
         ON CONFLICT (topic,option_index) DO UPDATE SET total=normal_v1.choice_totals.total + 1`,
         [picks])
+      await updatePairs(client,choices)
     }
     return {counted:true}
   })
@@ -272,11 +337,15 @@ export async function submitVote(vote, token) {
 
 export async function statistics() {
   await init()
-  // Read both families from one snapshot. No connection to browser markers.
+  // Read all counters from one snapshot. No connection to browser markers.
   const { rows } = await pool.query(`
-    SELECT topic, positive, total, NULL::integer AS option_index FROM normal_v1.totals
+    SELECT topic,positive,total,NULL::integer AS option_index,
+      NULL::text AS other_topic,NULL::integer AS other_index FROM normal_v1.totals
     UNION ALL
-    SELECT topic, NULL::bigint, total, option_index FROM normal_v1.choice_totals`)
-  const versionProgress = Number(rows.find(row=>row.topic==='sample:v2')?.total || 0)
-  return {...publishedStats(rows), versionProgress}
+    SELECT topic,NULL::bigint,total,option_index,NULL,NULL FROM normal_v1.choice_totals
+    UNION ALL
+    SELECT topic,NULL::bigint,total,option_index,other_topic,other_index FROM normal_v1.pair_totals`)
+  const totals = publishedStats(rows.filter(row=>row.other_topic===null))
+  const associations = publishedAssociations(rows.filter(row=>row.other_topic!==null),currentBallot)
+  return {...totals,associations}
 }

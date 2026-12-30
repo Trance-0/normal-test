@@ -1,0 +1,64 @@
+.editor { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; min-width:0; font-size:15px; overflow-wrap:anywhere; container-type:inline-size }
+.editor :is(input:not([type=checkbox]),textarea,select) { display:block; width:100%; min-width:0; padding:8px 11px; border:1px solid #c8c8c1; background:white; border-radius:9px; font-size:16px; font-weight:400; line-height:1.55 }
+.editor textarea { resize:vertical; min-height:70px }
+.editor input[type=checkbox] { margin:0; width:17px; height:17px; flex:none; accent-color:var(--blue) }
+.editor :is(input,textarea,select):focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+.editor button { font-size:14px; min-height:36px; min-width:34px }
+.editor button:disabled { opacity:.4 }
+.intro,.form,.options,.field { display:grid; grid-template-columns:minmax(0,1fr) }
+.intro,.form { gap:16px }
+.field,.settings label,.edge label { font-size:14px; font-weight:600; min-width:0; gap:6px }
+.overview,.settings,.line,.edge label,.check,.optionHead,.bottom,.confirm,.new { display:flex; align-items:center; gap:10px }
+.overview,.settings,.line,.confirm,.new,.bottom { flex-wrap:wrap }
+.overview { justify-content:space-between; margin-top:5px; font-size:14px }
+.overview summary { color:#364ab5; font-size:13px }
+.overview p { margin-top:5px; color:var(--muted) }
+.card { min-width:0; border:1px solid #c8c8bd; border-radius:16px; background:#fffefa }
+.card[data-open=true] { border-color:var(--ink); box-shadow:2px 3px var(--ink) }
+.editor .heading { display:grid; grid-template-columns:26px minmax(0,1fr) auto; align-items:center; width:100%; padding:14px 18px; text-align:left; border-radius:inherit }
+.heading b { font:700 16px monospace; color:var(--blue) }
+.heading strong,.heading small { display:block; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+.heading strong { font-size:16px }
+.heading small,.line span,.new span { color:var(--muted); font-size:13px; font-weight:400 }
+.heading[aria-expanded=true] svg { transform:rotate(180deg) }
+.form { border-top:1px solid var(--line); padding:17px 20px 7px }
+.settings { gap:13px 23px }
+.settings label { display:flex; align-items:center; white-space:nowrap }
+.settings label:not(.check) { flex:1 1 140px }
+.settings .check { min-height:36px }
+.check { cursor:pointer; font-size:14px; font-weight:500; white-space:nowrap; gap:6px }
+.confirm { background:#fff2bc; font-size:14px; padding:6px 12px; border-radius:11px }
+.confirm span,.bottom code { margin-right:auto }
+.confirm button:last-child,.form .add { color:#3045bd }
+.range { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 24px; margin-top:8px }
+.edge { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px }
+.edge label { white-space:nowrap }
+.edge .check { color:var(--muted); font-size:13px; font-weight:500 }
+.options { gap:8px }
+.option { padding:9px 10px; border:1px solid var(--line); border-radius:12px; background:#f9f8f1 }
+.option[data-selected=true] { border-color:#a7afe0; background:#f2f3ff }
+.optionHead button { color:var(--muted); flex:none }
+.optionHead input[type=text] { flex:1 }
+.form .add { justify-self:start }
+.bottom { border-top:1px solid var(--line); padding:8px 0; gap:5px }
+.bottom code { color:var(--muted); font-size:13px }
+.form .danger { color:#9b3b2d; margin-left:8px }
+.error { padding:0 18px 12px; color:#993324; font-size:14px }
+.new { gap:9px; margin-top:3px }
+.new button { border:1px solid var(--ink); border-radius:11px; padding:9px 15px; background:#fffefa }
+@container (max-width:630px) {
+  .editor .heading { padding:12px 13px; grid-template-columns:21px minmax(0,1fr) auto }
+  .form { padding:14px 13px 4px; gap:12px }
+  .settings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+  .settings label:not(.check) { display:grid; grid-template-columns:minmax(0,1fr); gap:4px }
+  .range { grid-template-columns:minmax(0,1fr); gap:8px }
+  .line,.optionHead { gap:6px }
+  .option { padding:8px }
+  .new button { padding:9px 10px; flex:1; min-width:120px }
+}
+@container (max-width:370px) {
+  .overview { gap:6px }
+  .editor .optionHead button { min-width:26px }
+  .bottom code { flex-basis:100% }
+  .new button { padding:8px 5px }
+}

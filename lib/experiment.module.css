@@ -15,8 +15,8 @@
 .model b { box-shadow:inset 0 -.4em #ffda48; font-size:15px }
 .model strong { display:block; font-size:clamp(26px,3vw,42px); line-height:1.32; letter-spacing:-.04em; color:var(--blue); font-weight:850 }
 .model .empty { font-size:21px; margin-top:4px }
-.summary p,.detail p,.detail li { font-size:14px; color:#535662; line-height:1.7; margin:6px 0 }
-.explain summary,.site,.head,.tabs,.fact,.inputRow,.inputRow label,.detailHeader,.criterion { display:flex; align-items:center; gap:7px }
+.summary p,.detail p { font-size:14px; color:#535662; line-height:1.7; margin:6px 0 }
+.explain summary,.site,.head,.tabs,.fact,.inputRow,.inputRow label,.detailHeader { display:flex; align-items:center; gap:7px }
 .explain summary { color:#3c50bb; font-size:13px; width:fit-content; padding:4px 0; list-style:none }
 .explain summary::-webkit-details-marker { display:none }
 .explain[open] summary svg:last-child { transform:rotate(180deg) }
@@ -27,9 +27,10 @@
 .site b { font-size:12px; font-weight:500; color:var(--muted); margin-left:auto }
 .site button { width:26px; color:var(--blue) }
 .tabs { gap:5px; flex-wrap:wrap }
-.tabs button { font-size:13px; border:1px solid var(--line); border-radius:20px; padding:5px 11px; background:#fffefa; white-space:nowrap }
-.tabs button[aria-pressed=true],.tabs button[aria-pressed=true]:hover { color:#fff; background:var(--ink); border-color:var(--ink) }
-.head { padding:9px 38px 0 4px; font-size:13px; color:var(--muted) }
+.tabs a { display:inline-flex; align-items:center; justify-content:center; min-height:34px; color:var(--ink); font-size:13px; font-weight:600; text-decoration:none; border:1px solid var(--line); border-radius:20px; padding:5px 11px; background:#fffefa; white-space:nowrap }
+.tabs a:hover { color:var(--blue); border-color:var(--blue) }
+.tabs a[aria-current=page] { color:#fff; background:var(--ink); border-color:var(--ink) }
+.head { flex-wrap:wrap; padding:9px 38px 0 4px; font-size:13px; color:var(--muted) }
 .head b { color:var(--ink) }
 .head span { margin-left:auto }
 .head button { color:var(--blue); margin-left:6px; gap:4px; font-size:13px }
@@ -44,7 +45,7 @@
 .checkbox { display:flex; cursor:pointer; padding:17px 12px 14px 17px; flex:none }
 .checkbox input { width:17px; height:17px; margin:0; cursor:pointer; accent-color:var(--blue) }
 .checkbox:has(:disabled),.checkbox input:disabled { cursor:default }
-.checkbox input:focus-visible,.inputRow input:focus-visible { outline:2px solid var(--blue); outline-offset:3px }
+.checkbox input:focus-visible,.inputRow input:focus-visible,.tabs a:focus-visible,.options input:focus-visible { outline:2px solid var(--blue); outline-offset:3px }
 .row .toggle { display:grid; grid-template-columns:minmax(0,1fr) auto 16px; gap:10px; text-align:left; padding:13px 14px 14px 0; width:100%; min-width:0 }
 .row .toggle:focus-visible { outline-offset:-3px }
 .toggle svg { color:var(--muted) }
@@ -56,13 +57,20 @@
 .number b { font-size:16px; color:var(--blue); display:block }
 .number small { display:block }
 .detail { padding:8px 24px 6px 46px; border-top:1px solid #e6e7f2 }
-.detailHeader,.fact { justify-content:space-between }
+.detailHeader,.fact { justify-content:space-between; flex-wrap:wrap }
 .detailHeader strong { font-size:14px }
 .detail button,.detail a { font-size:13px; color:#374ec8 }
 .detail a:hover { text-decoration:underline }
 .detail .finding,.detail .note { background:#fff6ce; padding:10px 13px; border-radius:10px; color:var(--ink); overflow-wrap:anywhere; white-space:pre-wrap }
-.detail .criterion { font-size:13px }
-.detail ul { list-style:none; padding:0; margin:8px 0 }
+.options { min-width:0; padding:0; margin:10px 0 0; border:0 }
+.options legend { padding:0; font-size:13px; font-weight:600 }
+.options label { display:grid; grid-template-columns:17px 14px minmax(0,1fr) auto; align-items:center; gap:8px; margin-top:5px; padding:8px 10px; min-height:40px; font-size:14px; border:1px solid var(--line); border-radius:9px; cursor:pointer }
+.options label:hover { border-color:#969fde }
+.options label[data-selected=true] { color:#293ea7; border-color:var(--blue); background:#f1f3ff }
+.options input { margin:0; width:16px; height:16px; accent-color:var(--blue); cursor:pointer }
+.options b { font:700 13px/1.4 monospace }
+.options em { font-size:13px; font-style:normal; font-weight:650 }
+.options small { display:block; margin-top:7px }
 .assumptions { padding:12px 0; border-block:1px solid var(--line); margin-top:12px; font-size:13px }
 .assumptions p,.fact span { color:var(--muted); font-size:13px }
 .inputRow { gap:9px; margin-top:9px; flex-wrap:wrap }
@@ -86,9 +94,10 @@
   .model b { font-size:14px }
   .model span { font-size:12px }
   .site { margin-top:6px; padding-top:5px }
-  .tabs { gap:6px }
-  .tabs button { font-size:13px; padding:4px 10px }
-  .head { padding-right:28px }
+  .tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px }
+  .tabs a { padding:4px; min-height:36px }
+  .head { gap:4px; padding-right:28px }
+  .head button { margin-left:3px }
   .questions .caption { margin-right:28px }
   .checkbox { padding:16px 9px 12px 12px }
   .row .toggle { gap:5px; padding-right:8px }
@@ -99,5 +108,7 @@
   .number small { font-size:11px }
   .group h2 { padding:9px 12px }
   .detail { padding:10px 14px 4px }
+  .options label { gap:6px; padding:9px 8px; grid-template-columns:16px 10px minmax(0,1fr) auto; min-height:44px }
+  .options em { font-size:12px }
   .inputRow input[type=number] { font-size:16px }
 }
