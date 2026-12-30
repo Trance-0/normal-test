@@ -1,6 +1,11 @@
+import { repository } from './lib/repository.mjs'
+
 const config = {
   poweredByHeader: false,
   devIndicators: false,
+  async redirects() {
+    return [{ source: '/source', destination: repository, permanent: false }]
+  },
   async headers() {
     return [{ source: '/(.*)', headers: [
       {key:'Referrer-Policy', value:'no-referrer'},

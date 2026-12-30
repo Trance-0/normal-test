@@ -1,4 +1,4 @@
-import { submitVote, validVote } from '../../server/db.mjs'
+import { BallotConflict, submitVote, validVote } from '../../server/db.mjs'
 
 export const config = { api: { bodyParser: { sizeLimit: '2kb' } } }
 
@@ -11,10 +11,14 @@ export default async function handler(req, res) {
   if (req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).end()
   const type = req.headers['content-type']?.split(';')[0].trim().toLowerCase()
   if (type !== 'application/json') return res.status(415).end()
-  if (!validVote(req.body)) return res.status(400).end()
+  const auth = req.headers.authorization
+  const token = /^Bearer ([a-f0-9]{64})$/.exec(auth)?.[1]
+  if (auth !== undefined && !token) return res.status(401).end()
+  if (!validVote(req.body,Boolean(token))) return res.status(400).end()
   try {
-    return res.json(await submitVote(req.body))
-  } catch {
-    return res.status(503).end()
+    const result = await submitVote(req.body,token)
+    return result.missing ? res.status(404).end() : res.json(result)
+  } catch (error) {
+    return res.status(error instanceof BallotConflict ? 409 : 503).end()
   }
 }

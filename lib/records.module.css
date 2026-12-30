@@ -1,4 +1,6 @@
 .panel {
+  container-type: inline-size;
+  min-width: 0;
   padding: 17px 24px;
   margin: 18px 0 26px;
   background: #fffefa;
@@ -6,20 +8,34 @@
   border-radius: 18px;
   font-size: 15px;
 }
-.panel button { font-size: 14px; min-height: 38px }
+.panel button { font-size: 14px; min-height: 38px; white-space: nowrap }
 .panel small { display: block; font-size: 13px; font-weight: 400; color: var(--muted); margin-top: 3px }
 .option, .success, .actions, .entry, .import label { display: flex; align-items: center; gap: 10px }
 .option { align-items: flex-start; padding: 8px 0; font-weight: 600; cursor: pointer }
 .option input { flex: none; margin: 4px 0 0; width: 17px; height: 17px; accent-color: var(--blue) }
 .success { font-weight: 600; color: #156549; flex-wrap: wrap; min-height: 38px }
-.success button { margin-left: auto; color: var(--blue) }
-.actions { justify-content: space-between; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); color: var(--muted) }
+.success button { color: var(--blue) }
+.success .expiry { flex-basis: 100%; margin: -5px 0 5px; font-variant-numeric: tabular-nums }
+.keyTools { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 18px; margin-left: auto }
+.keyTools[data-expanded=true] { flex-basis: 100%; min-width: 0; order: 3 }
+.keyTools button + button { color: var(--muted) }
+.keyField { width: 100%; min-width: 0; padding: 10px 12px; resize: vertical; font: 15px/1.6 Consolas, monospace; overflow-wrap: anywhere; word-break: break-all; background: #f8f8f1; border: 1px solid var(--line); color: var(--ink); border-radius: 10px }
+.keyField:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px }
+.actions { flex-wrap: wrap; justify-content: space-between; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); color: var(--muted) }
 .panel .primary { color: white; background: var(--blue); border: 1px solid var(--ink); padding: 7px 18px; border-radius: 10px }
 .panel .primary:enabled:hover { color: white; background: #3045c9 }
 .panel .primary:disabled { opacity: .5 }
 .error, .panel .danger { color: #ac2912 }
 .error { margin-top: 12px; font-size: 14px }
-.entry { border-bottom: 1px solid var(--line); gap: 20px; padding: 8px 0; flex-wrap: wrap }
+.notice:not(:empty) { padding: 8px 0; color: #156549; font-size: 14px }
+.entry { border-bottom: 1px solid var(--line); gap: 8px 20px; padding: 12px 0; flex-wrap: wrap }
+.details { flex: 1 1 200px; min-width: 0 }
+.details .temporary { color: #8a4209 }
+.details time { white-space: nowrap; font-variant-numeric: tabular-nums }
+.details .retry { color: var(--blue); font-size: 13px }
+.controls { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 3px 18px }
+.controls small { flex-basis: 100%; text-align: right }
+.controls .keyTools { margin-left: 0; color: var(--blue) }
 .entry .open { margin-right: auto; font-size: 15px; color: var(--blue) }
 .empty { color: var(--muted); margin-top: 8px }
 .import { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; margin: 20px 0 8px }
@@ -32,8 +48,17 @@
 .agreement strong { color: var(--ink) }
 @media(max-width: 600px) {
   .panel { padding: 12px 16px }
-  .entry { gap: 2px 20px }
+}
+@container(max-width: 480px) {
   .entry .open { width: 100%; justify-content: space-between }
-  .entry > button:last-child { margin-left: auto }
+  .details, .controls { flex-basis: 100% }
+  .controls { gap: 2px 12px; justify-content: space-between }
+  .controls small { text-align: left }
   .actions button { gap: 2px }
+  .keyField { min-height: 98px }
+}
+@container(max-width: 280px) {
+  .keyField { min-height: 122px }
+  .actions .primary { padding-inline: 10px }
+  .controls { gap: 2px 8px }
 }

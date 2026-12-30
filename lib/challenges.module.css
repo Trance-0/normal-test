@@ -1,0 +1,21 @@
+.task { max-width: 465px; margin: 20px auto 0; text-align: center }
+.alert { background: #fff3bd; border-radius: 11px; padding: 10px 14px; margin: 16px auto; font-size: 15px; text-align:center }
+.players { display: grid; gap: 7px }
+.players button { justify-content:flex-start; gap: 12px; padding: 10px 16px; border: 1px solid #cfcfc6; border-radius: 10px; font-size: 15px }
+.players button span { font-size:14px; font-weight: 400 }
+.players button svg { margin-left: auto; flex: none }
+.players button:disabled { color:#58619b; border-color: #d0d6f8; background:#f1f2ff }
+.slots { display: grid; gap: 6px; grid-template-columns: repeat(3,1fr); margin: 14px 0 }
+.slots > div { display:grid; padding: 8px; background:#f6f5ed; border-radius: 9px; border: 1px dashed transparent }
+.slots time { font-size: 14px; color: var(--muted) }
+.slots [data-active=true] { border-color: var(--blue); color: var(--blue) }
+.controls { display:flex; align-items: center; justify-content:center; gap:15px; font-size: 14px; margin: 12px auto }
+.controls .send { padding: 9px 14px; color:white; background:var(--blue); border:1px solid var(--ink); border-radius:10px }
+.controls .send:enabled:hover { color:white; background:#2a40c7 }
+.controls button:disabled { opacity: .48 }
+.warning { font-size:14px; color:#9a3716; margin:10px auto }
+.tile { display: grid; gap: 7px; justify-items:center; padding:16px 9px; font-size: 15px }
+.piles { display: grid; grid-template-columns: 1fr 1fr; gap:14px; margin-top: 15px }
+.piles button { border:1px solid var(--line); border-radius:12px; background:#fbfaf4 }
+.piles button:hover,.players button:enabled:hover { background:#eff1ff; border-color:var(--blue) }
+@media(max-width:370px) { .players button { font-size:14px; padding:8px; gap:6px } .players button span { font-size:13px } }

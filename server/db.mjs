@@ -1,6 +1,7 @@
 import pg from 'pg'
-import { createHash } from 'node:crypto'
-import { allIds, publishedStats } from '../lib/experiment.mjs'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { legacyIds, publishedStats } from '../lib/experiment.mjs'
+import { validPicks } from '../lib/answers.mjs'
 
 const cap = Number(process.env.MAX_RECORDS || 15000)
 if (!Number.isSafeInteger(cap) || cap < 1 || cap > 15000) throw Error('MAX_RECORDS must be 1..15000')
@@ -14,21 +15,48 @@ export const pool = new pg.Pool({
 // The provider can suspend idle sockets. The pool drops those connections.
 pool.on('error', err => console.warn('Idle database connection closed', err.code))
 const hash = text => createHash('sha256').update(text).digest()
+// The DB knows only hash(token). Never derive this digest from that stored
+// value: the token itself is required to verify a ballot during deletion.
+const ballotDigest = (secret, picks) =>
+  hash(secret + ':' + JSON.stringify(picks, Object.keys(picks).sort()))
+const metadata = 'created, expires, vote_version IS NOT NULL AS linked'
 const schema = `
   CREATE SCHEMA IF NOT EXISTS normal_v1;
   CREATE TABLE IF NOT EXISTS normal_v1.records (
     seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     token bytea UNIQUE NOT NULL,
     payload bytea NOT NULL CHECK (octet_length(payload) <= 16384),
-    created timestamptz NOT NULL DEFAULT clock_timestamp()
+    created timestamptz NOT NULL DEFAULT clock_timestamp(),
+    expires timestamptz NOT NULL DEFAULT clock_timestamp()+interval '720 hours',
+    vote_digest bytea,
+    vote_version smallint
   );
-  CREATE INDEX IF NOT EXISTS expiry ON normal_v1.records(created);
+  DO $migration$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+        WHERE table_schema='normal_v1' AND table_name='records' AND column_name='expires') THEN
+      ALTER TABLE normal_v1.records ADD COLUMN expires timestamptz;
+      UPDATE normal_v1.records SET expires=created+interval '720 hours';
+      ALTER TABLE normal_v1.records ALTER COLUMN expires SET NOT NULL,
+        ALTER COLUMN expires SET DEFAULT clock_timestamp()+interval '720 hours';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+        WHERE table_schema='normal_v1' AND table_name='records' AND column_name='vote_version') THEN
+      ALTER TABLE normal_v1.records ADD COLUMN IF NOT EXISTS vote_digest bytea, ADD COLUMN vote_version smallint;
+      UPDATE normal_v1.records SET vote_version=2 WHERE vote_digest IS NOT NULL;
+    END IF;
+  END $migration$;
+  CREATE INDEX IF NOT EXISTS record_expiry ON normal_v1.records(expires,seq);
   CREATE TABLE IF NOT EXISTS normal_v1.voters (
     token bytea PRIMARY KEY, expires timestamptz NOT NULL DEFAULT now()+interval '30 days'
   );
   CREATE INDEX IF NOT EXISTS voter_expiry ON normal_v1.voters(expires);
   CREATE TABLE IF NOT EXISTS normal_v1.totals (
     topic text PRIMARY KEY, positive bigint NOT NULL, total bigint NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS normal_v1.choice_totals (
+    topic text NOT NULL, option_index integer NOT NULL CHECK (option_index >= 0),
+    total bigint NOT NULL CHECK (total > 0), PRIMARY KEY(topic, option_index)
   );`
 let ready
 export async function init() {
@@ -56,79 +84,199 @@ async function transaction(fn) {
   } finally { client.release(broken) }
 }
 
-// Sequence values may have gaps after deletes or retries. Trim by row position.
+// Expiry tracks the latest save or renewal. Sequence only breaks ties.
 async function trimRecords(client) {
   await client.query(`DELETE FROM normal_v1.records
-    WHERE seq <= (SELECT seq FROM normal_v1.records ORDER BY seq DESC LIMIT 1 OFFSET $1)`, [cap])
+    WHERE seq IN (SELECT seq FROM normal_v1.records ORDER BY expires DESC,seq DESC OFFSET $1)`, [cap])
 }
 
 export async function cleanup() {
   await init()
   return transaction(async client => {
     await client.query('SELECT pg_advisory_xact_lock(7759002)')
-    await client.query("DELETE FROM normal_v1.records WHERE created <= now()-interval '30 days'")
+    await client.query('DELETE FROM normal_v1.records WHERE expires <= statement_timestamp()')
     await trimRecords(client)
     await client.query('DELETE FROM normal_v1.voters WHERE expires <= now()')
   })
 }
 
-export async function readRecord(token) {
+export async function readRecord(token, metaOnly = false) {
   await init()
-  const {rows} = await pool.query("SELECT payload, created FROM normal_v1.records WHERE token=$1 AND created > now()-interval '30 days'", [hash(token)])
-  return rows[0] && { payload:rows[0].payload.toString('base64'), created:rows[0].created }
+  const {rows} = await pool.query(`SELECT ${metadata}${metaOnly ? '' : ', payload'}
+    FROM normal_v1.records WHERE token=$1 AND expires > clock_timestamp()`, [hash(token)])
+  if (rows[0]?.payload) rows[0].payload = rows[0].payload.toString('base64')
+  return rows[0]
 }
-export async function forget(token) {
+export async function renewRecord(token) {
   await init()
-  await pool.query('DELETE FROM normal_v1.records WHERE token=$1', [hash(token)])
+  return transaction(async client => {
+    await client.query('SELECT pg_advisory_xact_lock(7759002)')
+    const {rows} = await client.query(`UPDATE normal_v1.records
+      SET expires=clock_timestamp()+interval '720 hours'
+      WHERE token=$1 AND expires > clock_timestamp() RETURNING ${metadata}`, [hash(token)])
+    return rows[0]
+  })
 }
 
-export function validVote(vote) {
-  if (!vote || typeof vote !== 'object' || Object.keys(vote).length !== 2 ||
-      typeof vote.browser !== 'string' || !/^[a-f0-9]{64}$/.test(vote.browser)) return false
+export class BallotConflict extends Error {}
+
+export async function forget(token, picks) {
+  await init()
+  return transaction(async client => {
+    // DELETE obtains the same row lock as linking and renewing. A mismatch
+    // aborts this deletion and any counter changes in the same transaction.
+    const {rows} = await client.query(`DELETE FROM normal_v1.records
+      WHERE token=$1 RETURNING vote_digest,vote_version,expires > clock_timestamp() AS active`, [hash(token)])
+    if (!rows[0]?.active) return 'absent'
+    if (rows[0].vote_version == null) return 'deleted'
+    if (rows[0].vote_version !== 2 || !validV2Picks(picks) ||
+        !timingSafeEqual(rows[0].vote_digest,ballotDigest(token,picks))) {
+      throw new BallotConflict()
+    }
+    await withdraw(client, ballotTotals({picks}), picks)
+    return 'withdrawn'
+  })
+}
+
+const validSecret = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+export function validVote(vote, linked = false) {
+  if (!vote || typeof vote !== 'object' || Array.isArray(vote) ||
+      !Object.hasOwn(vote,'browser') || Object.keys(vote).length !== (linked ? 3 : 2) ||
+      !validSecret(vote.browser)) return false
+  if (linked && (!Object.hasOwn(vote,'salt') || !validSecret(vote.salt) || !Object.hasOwn(vote,'picks'))) return false
+  if (Object.hasOwn(vote,'picks')) return validPicks(vote.picks) && validV2Picks(vote.picks)
+  if (!Object.hasOwn(vote,'answers')) return false
   const { answers } = vote
-  return !!answers && typeof answers === 'object' && Object.keys(answers).length === allIds.length &&
-    allIds.every(id => Object.hasOwn(answers, id) && [null, 0, 1].includes(answers[id])) &&
-    allIds.some(id => answers[id] !== null)
+  return !!answers && typeof answers === 'object' && !Array.isArray(answers) &&
+    Object.keys(answers).length === legacyIds.length &&
+    legacyIds.every(id => Object.hasOwn(answers, id) && [null, 0, 1].includes(answers[id])) &&
+    legacyIds.some(id => answers[id] !== null)
 }
 
-export async function saveRecord(token, payload) {
+export async function saveRecord(token, payload, commitment) {
+  if (commitment !== undefined && !validSecret(commitment)) throw TypeError('Invalid commitment')
   await init()
   return transaction(async client => {
     // Serialize insert + trim, independent of voting. Expiry is enforced on reads too.
     await client.query('SELECT pg_advisory_xact_lock(7759002)')
-    await client.query("DELETE FROM normal_v1.records WHERE created <= now()-interval '30 days'")
-    const saved = await client.query(`INSERT INTO normal_v1.records(token,payload)
-      VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING created,seq`, [hash(token), payload])
+    await client.query('DELETE FROM normal_v1.records WHERE expires <= statement_timestamp()')
+    const saved = await client.query(`INSERT INTO normal_v1.records(token,payload,created,expires,vote_digest)
+      VALUES ($1,$2,statement_timestamp(),statement_timestamp()+interval '720 hours',$3)
+      ON CONFLICT DO NOTHING RETURNING ${metadata},seq`,
+      [hash(token), payload, commitment ? Buffer.from(commitment,'hex') : null])
     if (!saved.rowCount) return { duplicate: true }
-    const {seq, created} = saved.rows[0]
+    const {seq, ...record} = saved.rows[0]
     if (Number(seq) > cap) await trimRecords(client)
-    return {created}
+    return record
   })
 }
 
-export async function submitVote(vote) {
-  if (!validVote(vote)) throw TypeError('Invalid vote')
+// Historical counter definitions must survive future changes to the live
+// questionnaire. Add a new version for changed scoring; keep v2 for removal.
+const common = Object.freeze([1,1,0,null])
+export const v2Rules = Object.freeze({
+  correct:Object.freeze([1,0,0,null]), hobby:common, curiosity:common, education:common,
+  solve:common, value:common, trust:common, group:common, contact:common, open:common,
+  decision:common, blindspot:Object.freeze([1,0,0,null]), odds:Object.freeze([0,1,0,0]),
+  cost:Object.freeze([0,0,1,0]), coping:common, boundary:Object.freeze([1,1,1,0]),
+  promise:Object.freeze([1,0,0,0,null]), repair:Object.freeze([1,1,0,null,null]),
+})
+const v2Ids = Object.keys(v2Rules)
+const v2Core = v2Ids.filter(id=>id!=='repair').sort()
+export const v2Joint = 'joint:v2:' + v2Core.join(',')
+function validV2Picks(picks) {
+  if (!picks || typeof picks !== 'object' || Array.isArray(picks)) return false
+  const keys = Object.keys(picks)
+  if (keys.includes('repair') && (!keys.includes('promise') || picks.promise >= 4)) return false
+  // The unscored reflection contributes only its original option index.
+  return !!keys.length && keys.every(id => Number.isInteger(picks[id]) && picks[id]>=0 &&
+    (id==='setback' ? picks[id]<=2147483647 : Object.hasOwn(v2Rules,id) && picks[id]<v2Rules[id].length))
+}
+
+// Use the same counter set for counting and undoing a contribution.
+function ballotTotals(vote) {
+  const modern = Object.hasOwn(vote,'picks')
+  const flags = modern ? Object.fromEntries(v2Ids.map(id=>[id,v2Rules[id][vote.picks[id]]])) : vote.answers
+  const ids = modern ? v2Ids : legacyIds
+  const entries = ids.filter(id => flags[id] != null).map(id => [id, flags[id]])
+  const required = modern ? v2Core : legacyIds
+  if (required.every(id => flags[id] != null)) {
+    entries.push([modern ? v2Joint : 'joint', Number(required.every(id => flags[id] === 1))])
+  }
+  entries.push(['sample',1])
+  if (modern) entries.push(['sample:v2',1])
+  return Object.fromEntries(entries)
+}
+
+async function withdraw(client, totals, picks) {
+  // Keep decrements and increments in the same order, including removal
+  // of the last occurrence of an option (the schema requires total > 0).
+  await client.query('SELECT pg_advisory_xact_lock(7759003)')
+  const updated = await client.query(`UPDATE normal_v1.totals AS t
+    SET total=t.total-1, positive=t.positive-p.value::int
+    FROM jsonb_each_text($1::jsonb) AS p
+    WHERE t.topic=p.key AND t.positive>=p.value::int
+      AND t.total-t.positive>=1-p.value::int`, [totals])
+  if (updated.rowCount !== Object.keys(totals).length) throw Error('Missing condition totals')
+  const removed = await client.query(`DELETE FROM normal_v1.choice_totals AS t
+    USING jsonb_each_text($1::jsonb) AS p WHERE t.topic=p.key
+      AND t.option_index=p.value::int AND t.total=1`, [picks])
+  const reduced = await client.query(`UPDATE normal_v1.choice_totals AS t
+    SET total=t.total-1 FROM jsonb_each_text($1::jsonb) AS p
+    WHERE t.topic=p.key AND t.option_index=p.value::int AND t.total>1`, [picks])
+  if (removed.rowCount+reduced.rowCount !== Object.keys(picks).length) throw Error('Missing choice totals')
+}
+
+export async function submitVote(vote, token) {
+  if (!validVote(vote,Boolean(token))) throw TypeError('Invalid vote')
+  const totals = ballotTotals(vote)
+  const modern = Object.hasOwn(vote,'picks')
+  const picks = modern ? JSON.stringify(vote.picks) : null
+  const marker = hash('v1:' + vote.browser)
+  const record = token && hash(token)
+  const digest = token && ballotDigest(token,vote.picks)
+  const commitment = token && ballotDigest(vote.salt,vote.picks)
   await init()
   return transaction(async client => {
+    if (record) {
+      const {rows} = await client.query(`SELECT vote_digest,vote_version
+        FROM normal_v1.records WHERE token=$1 AND expires > clock_timestamp() FOR UPDATE`, [record])
+      if (!rows.length) return {missing:true}
+      if (rows[0].vote_version != null) return {counted:false}
+      // Only the choices committed at save time can be linked. A visitor
+      // holding a shared key cannot bind a different ballot and block deletion.
+      if (!rows[0].vote_digest || !timingSafeEqual(rows[0].vote_digest,commitment)) throw new BallotConflict()
+    }
     // Opportunistic cleanup also covers previews without scheduled jobs.
     await client.query('DELETE FROM normal_v1.voters WHERE expires <= now()')
     // The marker and counters share a transaction, so a failed increment
     // never consumes the browser's vote.
     const once = await client.query(`INSERT INTO normal_v1.voters(token) VALUES ($1)
-      ON CONFLICT (token) DO NOTHING`, [hash('v1:' + vote.browser)])
+      ON CONFLICT (token) DO NOTHING`, [marker])
     if (!once.rowCount) return { counted:false }
-    const entries = Object.entries(vote.answers).filter(([,bit]) => bit !== null)
-    if (entries.length === allIds.length) entries.push(['joint', Number(entries.every(([,bit]) => bit === 1))])
-    entries.push(['sample',1])
+    if (record) await client.query('UPDATE normal_v1.records SET vote_digest=$2,vote_version=2 WHERE token=$1', [record,digest])
+    await client.query('SELECT pg_advisory_xact_lock(7759003)')
     await client.query(`INSERT INTO normal_v1.totals(topic,positive,total)
       SELECT key, value::int, 1 FROM jsonb_each_text($1::jsonb) ORDER BY key
       ON CONFLICT (topic) DO UPDATE SET positive=normal_v1.totals.positive + EXCLUDED.positive,
-        total=normal_v1.totals.total + 1`, [JSON.stringify(Object.fromEntries(entries))])
+        total=normal_v1.totals.total + 1`, [totals])
+    if (modern) {
+      await client.query(`INSERT INTO normal_v1.choice_totals(topic,option_index,total)
+        SELECT key, value::int, 1 FROM jsonb_each_text($1::jsonb) ORDER BY key
+        ON CONFLICT (topic,option_index) DO UPDATE SET total=normal_v1.choice_totals.total + 1`,
+        [picks])
+    }
     return {counted:true}
   })
 }
 
 export async function statistics() {
   await init()
-  return publishedStats((await pool.query('SELECT * FROM normal_v1.totals')).rows)
+  // Read both families from one snapshot. No connection to browser markers.
+  const { rows } = await pool.query(`
+    SELECT topic, positive, total, NULL::integer AS option_index FROM normal_v1.totals
+    UNION ALL
+    SELECT topic, NULL::bigint, total, option_index FROM normal_v1.choice_totals`)
+  const versionProgress = Number(rows.find(row=>row.topic==='sample:v2')?.total || 0)
+  return {...publishedStats(rows), versionProgress}
 }

@@ -1,13 +1,22 @@
 // Opt in via RUN_PG_TESTS=1. Tests never use an existing database or read .env.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { setTimeout as wait } from 'node:timers/promises'
-import { allIds } from '../lib/experiment.mjs'
+import { classify, conditions, currentJoint, jointConditions, jointIds, legacyIds } from '../lib/experiment.mjs'
+import { questions } from '../lib/model.mjs'
 
 const docker = (...args) => execFileSync('docker',args,{encoding:'utf8',timeout:30000}).trim()
 const random = () => randomBytes(32).toString('hex')
+const jointInfo = n => ({n, questionCount:jointIds.length, ids:jointIds})
+const setbackLast = questions.find(q=>q.id==='setback').options.length-1
+const hash = token => createHash('sha256').update(token).digest()
+const commit = (salt,picks) => hash(salt+':'+JSON.stringify(picks,Object.keys(picks).sort())).toString('hex')
+const month = 30*86400000
+const successful = Object.fromEntries(jointConditions.map(q=>[
+  q.id,q.options.findIndex(option=>['observed','record'].includes(option.status)),
+]))
 
 test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '1'}, async t => {
   const password = random()
@@ -24,6 +33,45 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
   }
   const db = await import('../server/db.mjs')
   try {
+    const {default:record} = await import('../pages/api/record.js')
+    const {default:contribute} = await import('../pages/api/contribute.js')
+    const {default:stats} = await import('../pages/api/stats.js')
+    const {default:cleanup} = await import('../pages/api/cleanup.js')
+    async function call(handler,method,token,body,query={},headers={}) {
+      const response = {
+        code:200, headers:{},
+        setHeader(name,value) { this.headers[name] = value },
+        status(code) { this.code = code; return this },
+        end() {}, json(value) { this.body = JSON.parse(JSON.stringify(value)) },
+      }
+      const authorization = token ? {authorization:'Bearer '+token} : {}
+      await handler({method,headers:{'content-type':'application/json',...authorization,...headers},body,query},response)
+      assert.equal(response.headers['Cache-Control'],'no-store')
+      return response
+    }
+    await t.test('legacy records migrate from creation time, never from migration time', async () => {
+      const token = random(), expired = random()
+      await db.pool.query(`CREATE SCHEMA normal_v1;
+        CREATE TABLE normal_v1.records (
+          seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, token bytea UNIQUE NOT NULL,
+          payload bytea NOT NULL CHECK (octet_length(payload) <= 16384),
+          created timestamptz NOT NULL DEFAULT clock_timestamp()
+        );`)
+      await db.pool.query(`INSERT INTO normal_v1.records(token,payload,created) VALUES
+        ($1,$3,now()-interval '20 days'),($2,$3,now()-interval '31 days')`,
+        [hash(token),hash(expired),randomBytes(100)])
+      await Promise.all([db.init(),db.init()])
+      const old = await db.readRecord(token)
+      assert.equal(old.expires-old.created,month)
+      assert.equal(old.linked,false)
+      assert.equal((await call(contribute,'POST',token,{browser:random(),picks:{correct:1},salt:random()})).code,409)
+      assert.equal((await db.readRecord(token)).linked,false)
+      assert.equal(await db.readRecord(expired),undefined)
+      assert.equal((await call(record,'PATCH',expired)).code,404)
+      await db.cleanup()
+      assert.equal((await db.pool.query('SELECT * FROM normal_v1.records')).rowCount,1)
+      await db.forget(token)
+    })
     await t.test('concurrent saves, retries, sparse IDs, expiry, deletion and hard row cap', async () => {
       const payload = randomBytes(80)
       const token = random()
@@ -37,24 +85,62 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.ok(await db.readRecord(next[0]))
       await db.forget(next[0])
       assert.equal(await db.readRecord(next[0]), undefined)
-      await db.pool.query("UPDATE normal_v1.records SET created = now() - interval '31 days'")
+      await db.pool.query("UPDATE normal_v1.records SET expires = now() - interval '1 second'")
       assert.equal(await db.readRecord(next[1]), undefined)
       await db.cleanup()
       assert.equal((await db.pool.query('SELECT * FROM normal_v1.records')).rowCount, 0)
       await Promise.all(Array.from({length:8}, () => db.saveRecord(random(), payload)))
       assert.equal((await db.pool.query('SELECT * FROM normal_v1.records')).rowCount, 3)
       await assert.rejects(db.saveRecord(random(), Buffer.alloc(16385)))
-      assert.deepEqual(await db.statistics(), {progress:0, data:{}})
+      assert.deepEqual(await db.statistics(), {progress:0, versionProgress:0, joint:jointInfo(0), data:{}, choices:{}, choiceTotals:{}})
+    })
+    await t.test('metadata excludes ciphertext and renewal preserves creation, payload, and capacity priority', async () => {
+      const [a,b,c,d] = [random(),random(),random(),random()]
+      const payload = randomBytes(72).toString('base64')
+      assert.equal((await call(record,'GET')).code,401)
+      assert.equal((await call(record,'PATCH',a,{}, {}, {'sec-fetch-site':'cross-site'})).code,403)
+      assert.equal((await call(record,'PUT',a)).code,405)
+      assert.equal((await call(record,'POST',a,{payload,picks:{correct:1}})).code,400)
+      const saved = await call(record,'POST',a,{payload})
+      assert.equal(saved.code,201)
+      assert.deepEqual(Object.keys(saved.body).sort(),['created','expires','linked'])
+      assert.equal(Date.parse(saved.body.expires)-Date.parse(saved.body.created),month)
+      assert.equal(saved.body.linked,false)
+      assert.equal((await call(record,'POST',a,{payload})).code,409)
+      assert.deepEqual((await call(record,'GET',a,undefined,{meta:'1'})).body,saved.body)
+      assert.deepEqual((await call(record,'GET',a)).body,{...saved.body,payload})
+      for (const token of [b,c]) await call(record,'POST',token,{payload})
+      await db.pool.query(`UPDATE normal_v1.records SET created=now()-interval '51 days',
+        expires=now()+interval '2 hours' WHERE token=$1`, [hash(a)])
+      const older = await db.readRecord(a)
+      assert.equal((await call(record,'PATCH',a,{expires:'2099-01-01'})).code,400)
+      const start = Date.now()
+      const renewed = await call(record,'PATCH',a)
+      assert.equal(renewed.code,200)
+      assert.equal(renewed.body.created,older.created.toISOString())
+      assert.ok(Date.parse(renewed.body.expires) >= start+month-1000)
+      assert.ok(Date.parse(renewed.body.expires) <= Date.now()+month+1000)
+      await call(record,'POST',d,{payload})
+      assert.deepEqual((await call(record,'GET',a)).body,{...renewed.body,payload})
+      assert.equal((await call(record,'GET',b)).code,404)
+      assert.equal((await call(record,'PATCH',b)).code,404)
+      for (const token of [a,c,d]) {
+        const removal = await call(record,'DELETE',token)
+        assert.equal(removal.code,204)
+        assert.equal(removal.headers['X-Record-Deletion'],'deleted')
+        assert.equal((await call(record,'PATCH',token)).code,404)
+        assert.equal((await call(record,'DELETE',token)).headers['X-Record-Deletion'],'absent')
+      }
     })
     await t.test('concurrent retries, omitted answers, actual overlap, and permanent aggregate totals', async () => {
-      const answers = Object.fromEntries(allIds.map(key => [key,1]))
+      const answers = Object.fromEntries(legacyIds.map(key => [key,1]))
       const vote = { browser:random(), answers }
       const writes = await Promise.all(Array.from({length:6}, () => db.submitVote(vote)))
       assert.equal(writes.filter(row => row.counted).length,1)
-      const [a,b] = allIds
+      const [a,b] = legacyIds
       const send = (overrides = {}) => db.submitVote({ browser:random(), answers:{...answers,...overrides} })
       await Promise.all(Array.from({length:48}, () => send({ [a]:0, [b]:0 })))
-      assert.deepEqual(await db.statistics(), {progress:49, data:{}})
+      assert.deepEqual(await db.statistics(), {progress:49, versionProgress:0, joint:jointInfo(0), data:{}, choices:{}, choiceTotals:{}})
       await send({ [a]:null })
       const stats = await db.statistics()
       assert.equal(stats.progress, 50)
@@ -63,7 +149,12 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.deepEqual(stats.data[b], {n:50, yes:2, rate:2/50})
       await send()
       const threshold = await db.statistics()
-      assert.deepEqual(threshold.data.joint, {n:50, yes:2, rate:2/50})
+      assert.equal(threshold.data.joint, undefined)
+      assert.deepEqual(threshold.joint,jointInfo(0))
+      assert.equal(threshold.data.route,undefined)
+      assert.deepEqual(threshold.choices,{})
+      assert.deepEqual((await db.pool.query("SELECT positive,total FROM normal_v1.totals WHERE topic='joint'")).rows,
+        [{positive:'2',total:'50'}])
       assert.deepEqual(threshold.data[a], {n:50, yes:2, rate:2/50})
       await db.pool.query("UPDATE normal_v1.voters SET expires = now() - interval '1 hour'")
       assert.ok((await db.submitVote(vote)).counted)
@@ -73,7 +164,7 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
     })
     await t.test('anonymous API accepts strict JSON once and rejects unrelated data, cross-site requests and empty answers', async () => {
       const { default: handler } = await import('../pages/api/contribute.js')
-      const answers = Object.fromEntries(allIds.map(key => [key, 1]))
+      const answers = Object.fromEntries(legacyIds.map(key => [key, 1]))
       const body = { browser: random(), answers }
       async function request(overrides = {}) {
         const response = {
@@ -91,10 +182,351 @@ test('isolated PostgreSQL 15 persistence', {skip: process.env.RUN_PG_TESTS !== '
       assert.equal((await request({headers:{'sec-fetch-site':'cross-site'}})).code,403)
       assert.equal((await request({headers:{'content-type':'text/plain'}})).code,415)
       assert.equal((await request({body:{...body, note:'not allowed'}})).code,400)
-      assert.equal((await request({body:{...body, answers:Object.fromEntries(allIds.map(key => [key,null]))}})).code,400)
+      assert.equal((await request({body:{...body, answers:Object.fromEntries(legacyIds.map(key => [key,null]))}})).code,400)
       assert.deepEqual((await request()).body,{counted:true})
       assert.deepEqual((await request()).body,{counted:false})
+      assert.deepEqual((await request({body:{browser:body.browser,picks:{setback:setbackLast}}})).body,{counted:false})
+      assert.equal((await request({body:{browser:random(),picks:{correct:0,note:'private'}}})).code,400)
+      assert.equal((await request({body:{browser:random(),picks:{correct:0},answers}})).code,400)
+      assert.equal((await request({body:{browser:random(),picks:{repair:0}}})).code,400)
+      assert.equal((await request({body:{browser:random(),picks:{route:0}}})).code,400)
+      assert.equal((await request({body:{browser:random(),picks:{promise:4,repair:1}}})).code,400)
       assert.equal((await db.statistics()).progress,53)
     })
+    await t.test('choice counts and browser marker roll back together if a counter write fails', async () => {
+      const before = await db.statistics()
+      const vote = {browser:random(),picks:{correct:0,setback:1}}
+      await db.pool.query("ALTER TABLE normal_v1.choice_totals ADD CONSTRAINT simulate_failure CHECK (topic <> 'setback')")
+      await assert.rejects(db.submitVote(vote),{code:'23514'})
+      assert.deepEqual(await db.statistics(),before)
+      await db.pool.query('ALTER TABLE normal_v1.choice_totals DROP CONSTRAINT simulate_failure')
+      const writes = await Promise.all(Array.from({length:5},()=>db.submitVote(vote)))
+      assert.equal(writes.filter(row=>row.counted).length,1)
+      const answers = Object.fromEntries(legacyIds.map(key=>[key,1]))
+      assert.deepEqual(await db.submitVote({browser:vote.browser,answers}),{counted:false})
+      assert.deepEqual((await db.statistics()).choiceTotals,{correct:1,setback:1})
+    })
+    await t.test('actual distributions wait for 50 selections, independently of legacy flags and eligibility', async () => {
+      const send = picks => db.submitVote({browser:random(),picks})
+      await Promise.all(Array.from({length:48}, () => send({correct:3,setback:setbackLast,promise:4})))
+      const before = await db.statistics()
+      assert.deepEqual(before.choiceTotals,{correct:49,setback:49,promise:48})
+      assert.deepEqual(before.choices,{})
+      assert.equal(before.data.correct.n,53)
+      await send({correct:3})
+      const after = await db.statistics()
+      assert.deepEqual(after.choices,{correct:{n:50,counts:[1,0,0,49]}})
+      assert.deepEqual(after.data,before.data)
+      const {default:contribute} = await import('../pages/api/contribute.js')
+      const {default:stats} = await import('../pages/api/stats.js')
+      const response = { setHeader() {}, json(body) { this.body = body } }
+      await contribute({method:'POST',headers:{'content-type':'application/json'},
+        body:{browser:random(),picks:{setback:0}}},response)
+      assert.deepEqual(response.body,{counted:true})
+      await stats({method:'GET'},response)
+      assert.deepEqual(response.body.choices.setback,{n:50,counts:[1,1,...Array(setbackLast-2).fill(0),48]})
+      assert.equal(response.body.data.setback,undefined)
+      assert.equal(response.body.data.promise,undefined)
+      assert.equal(response.body.choiceTotals.promise,48)
+      assert.equal(response.body.choiceTotals.repair,undefined)
+      assert.equal(response.body.progress,104)
+      assert.deepEqual(response.body.joint,jointInfo(0))
+    })
+    await t.test('joint excludes the follow-up and reflection, includes promise, and requires known core answers', async () => {
+      const positive = successful
+      const send = overrides => db.submitVote({browser:random(),picks:{...positive,...overrides}})
+      // No extra work, skipped follow-up, and an explicit negative follow-up
+      // all contribute equally to the estimate for the 17 core conditions.
+      await Promise.all(Array.from({length:47},()=>send({})))
+      await send({repair:3})
+      await send({repair:2,setback:2})
+      const before = await db.statistics()
+      assert.deepEqual(before.joint,jointInfo(49))
+      assert.equal(before.data.joint,undefined)
+      assert.equal(before.data.repair,undefined)
+      assert.equal(before.choiceTotals.repair,2)
+      assert.equal(before.data.promise,undefined)
+      assert.equal(before.choices.promise.n,97)
+      await send({correct:2})
+      const final = await db.statistics()
+      assert.deepEqual(final.joint,jointInfo(50))
+      assert.deepEqual(final.data.joint,{n:50,yes:49,rate:49/50})
+      assert.deepEqual(final.data.promise,{n:50,yes:50,rate:1})
+      assert.equal(final.data.correct.n,103)
+      assert.equal(final.choices.correct.n,100)
+      assert.equal(final.progress,154)
+      const {promise, ...skipped} = positive
+      await db.submitVote({browser:random(),picks:skipped})
+      await send({promise:4})
+      await send({correct:3})
+      const partial = await db.statistics()
+      assert.equal(partial.progress,157)
+      assert.deepEqual(partial.data.joint,final.data.joint)
+      assert.deepEqual(partial.joint,final.joint)
+      assert.deepEqual(partial.data.promise,{n:51,yes:51,rate:1})
+      await send({promise:1})
+      const {default:stats} = await import('../pages/api/stats.js')
+      const response = { setHeader() {}, json(body) { this.body = body } }
+      await stats({method:'GET'},response)
+      assert.deepEqual(response.body.joint,jointInfo(51))
+      assert.deepEqual(response.body.data.joint,{n:51,yes:49,rate:49/51})
+      assert.equal(response.body.data.route,undefined)
+      assert.equal(response.body.data.setback,undefined)
+      assert.deepEqual((await db.pool.query(
+        'SELECT total, positive FROM normal_v1.totals WHERE topic=$1',[currentJoint]
+      )).rows,[{total:'51',positive:'49'}])
+      assert.deepEqual((await db.pool.query(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema='normal_v1' AND table_name='choice_totals' ORDER BY ordinal_position"
+      )).rows.map(row=>row.column_name),['topic','option_index','total'])
+    })
+    await t.test('follow-up selections and eligible outcomes reach their thresholds independently', async () => {
+      const send = () => db.submitVote({browser:random(),picks:{promise:1,repair:0}})
+      await Promise.all(Array.from({length:48},send))
+      const before = await db.statistics()
+      assert.deepEqual(before.choices.repair,{n:50,counts:[48,0,1,1,0]})
+      assert.equal(before.data.repair,undefined)
+      await send()
+      const after = await db.statistics()
+      assert.deepEqual(after.data.repair,{n:50,yes:49,rate:49/50})
+      assert.deepEqual(after.data.joint,before.data.joint)
+      assert.deepEqual(after.joint,before.joint)
+    })
+    await t.test('simultaneous old and new clients share one marker, and subsequent reads are idempotent', async () => {
+      const before = await db.statistics()
+      const browser = random()
+      const answers = Object.fromEntries(legacyIds.map(id=>[id,1]))
+      const votes = [{browser,answers},{browser,picks:{correct:0}}]
+      const results = await Promise.all(votes.map(vote=>db.submitVote(vote)))
+      assert.equal(results.filter(r=>r.counted).length,1)
+      const after = await db.statistics()
+      assert.equal(after.progress,before.progress+1)
+      assert.equal(after.data.correct.n,before.data.correct.n+1)
+      assert.equal(after.choiceTotals.correct,before.choiceTotals.correct+Number(results[1].counted))
+      assert.deepEqual(after.joint,before.joint)
+      assert.deepEqual(await Promise.all(votes.map(vote=>db.submitVote(vote))),[{counted:false},{counted:false}])
+      await db.init()
+      assert.deepEqual(await db.statistics(),after)
+    })
+    await t.test('a linked deletion can cross below every publication threshold; a browser cannot vote again', async () => {
+      // Independent 49-ballot fixture in this disposable PostgreSQL instance.
+      await db.pool.query('TRUNCATE normal_v1.totals, normal_v1.choice_totals, normal_v1.voters')
+      const picks = {...successful,repair:2,setback:setbackLast}
+      await Promise.all(Array.from({length:49},()=>db.submitVote({browser:random(),picks})))
+      const before = (await call(stats,'GET')).body
+      assert.equal(before.versionProgress,49)
+      assert.deepEqual(before.data,{})
+      assert.deepEqual(before.choices,{})
+      const token = random(), browser = random()
+      const vote = {browser,picks,salt:random()}
+      const payload = randomBytes(100).toString('base64')
+      assert.equal((await call(contribute,'POST','malformed',vote)).code,401)
+      assert.equal((await call(contribute,'POST',token,vote)).code,404)
+      assert.equal((await call(record,'POST',token,{payload,commitment:'invalid'})).code,400)
+      const commitment = commit(vote.salt,picks)
+      assert.equal((await call(record,'POST',token,{payload,commitment})).code,201)
+      assert.equal((await call(contribute,'POST',undefined,vote)).code,400)
+      assert.equal((await call(contribute,'POST',token,{browser,picks})).code,400)
+      assert.equal((await call(contribute,'POST',token,{...vote,salt:random()})).code,409)
+      assert.equal((await call(contribute,'POST',token,{...vote,picks:{...picks,repair:0}})).code,409)
+      assert.equal((await db.readRecord(token)).linked,false)
+      assert.deepEqual(await db.statistics(),before)
+      const answers = Object.fromEntries(legacyIds.map(id=>[id,1]))
+      assert.equal((await call(contribute,'POST',token,{browser,answers})).code,400)
+      assert.deepEqual((await call(contribute,'POST',token,vote)).body,{counted:true})
+      assert.deepEqual((await call(contribute,'POST',token,{...vote,browser:random()})).body,{counted:false})
+      const linked = (await call(record,'GET',token)).body
+      assert.equal(linked.linked,true)
+      assert.equal(linked.payload,payload)
+      const meta = (await call(record,'GET',token,undefined,{meta:'1'})).body
+      assert.deepEqual(meta,{created:linked.created,expires:linked.expires,linked:true})
+      const renewed = (await call(record,'PATCH',token,{})).body
+      assert.equal(renewed.linked,true)
+      assert.equal(renewed.created,linked.created)
+      const stored = (await db.pool.query('SELECT * FROM normal_v1.records WHERE token=$1',[hash(token)])).rows[0]
+      assert.deepEqual(Object.keys(stored).sort(),['created','expires','payload','seq','token','vote_digest','vote_version'])
+      assert.deepEqual(stored.payload,Buffer.from(payload,'base64'))
+      assert.equal(stored.vote_digest.length,32)
+      assert.notDeepEqual(stored.vote_digest,hash(token))
+      assert.equal(stored.vote_version,2)
+      assert.equal(stored.vote_digest.toString('hex'),commit(token,picks))
+      assert.notEqual(stored.vote_digest.toString('hex'),commitment)
+      const after = (await call(stats,'GET')).body
+      assert.equal(after.versionProgress,50)
+      assert.equal(after.progress,50)
+      assert.deepEqual(after.data.joint,{n:50,yes:50,rate:1})
+      assert.deepEqual(after.data.repair,{n:50,yes:0,rate:0})
+      for (const [id,index] of Object.entries(picks)) {
+        assert.equal(after.choices[id].counts[index],50)
+        if (id!=='setback') assert.equal(after.data[id].n,50)
+      }
+      for (const body of [undefined,{}, {picks:{}}, {picks:{...picks,repair:0}}, {picks:{...picks,unknown:1}}]) {
+        assert.equal((await call(record,'DELETE',token,body)).code,409)
+      }
+      assert.deepEqual((await call(record,'GET',token,undefined,{meta:'1'})).body,renewed)
+      assert.deepEqual(await db.statistics(),after)
+      // A second browser only needs the record credential and decrypted picks.
+      const reversed = Object.fromEntries(Object.entries(picks).reverse())
+      const deleted = await Promise.all(Array.from({length:4},()=>call(record,'DELETE',token,{picks:reversed})))
+      assert.ok(deleted.every(row=>row.code===204))
+      assert.deepEqual(deleted.map(r=>r.headers['X-Record-Deletion']).sort(),['absent','absent','absent','withdrawn'])
+      assert.equal((await call(record,'GET',token)).code,404)
+      assert.equal((await call(record,'PATCH',token)).code,404)
+      assert.deepEqual((await call(contribute,'POST',undefined,{browser,picks})).body,{counted:false})
+      assert.deepEqual((await call(stats,'GET')).body,before)
+    })
+    await t.test('a later scoring edit or shorter option list cannot prevent removal of a v2 vote', async () => {
+      const before = await db.statistics()
+      const token = random(), salt = random()
+      const picks = {...successful,setback:setbackLast,repair:2}
+      await db.saveRecord(token,randomBytes(64),commit(salt,picks))
+      assert.deepEqual(await db.submitVote({browser:random(),picks,salt},token),{counted:true})
+      const correct = questions.find(q=>q.id==='correct')
+      const reflection = questions.find(q=>q.id==='setback')
+      const original = correct.options, options = reflection.options
+      try {
+        correct.options = original.map(option=>({...option,status:'discuss'}))
+        reflection.options = options.slice(0,-1)
+        assert.equal(db.validVote({browser:random(),picks}),false)
+        assert.equal((await call(record,'DELETE',token,{picks})).code,204)
+      } finally {
+        correct.options = original
+        reflection.options = options
+      }
+      assert.deepEqual(await db.statistics(),before)
+      assert.equal(await db.readRecord(token),undefined)
+    })
+    await t.test('failed binding or withdrawal rolls back record, marker, counters and singletons', async () => {
+      const before = await db.statistics()
+      const token = random(), other = random()
+      const picks = {correct:3,odds:0,setback:1}
+      const vote = {browser:random(),picks,salt:random()}
+      await db.saveRecord(token,randomBytes(72),commit(vote.salt,picks))
+      await db.saveRecord(other,randomBytes(72),commit(vote.salt,picks))
+      await db.pool.query(`ALTER TABLE normal_v1.choice_totals ADD CONSTRAINT simulate_failure
+        CHECK (topic <> 'correct' OR option_index <> 3)`)
+      assert.equal((await call(contribute,'POST',token,vote)).code,503)
+      assert.equal((await db.readRecord(token)).linked,false)
+      assert.deepEqual(await db.statistics(),before)
+      await db.pool.query('ALTER TABLE normal_v1.choice_totals DROP CONSTRAINT simulate_failure')
+      assert.deepEqual(await db.submitVote(vote,token),{counted:true})
+      assert.deepEqual(await db.submitVote(vote,other),{counted:false})
+      assert.equal((await db.readRecord(other)).linked,false)
+      const after = await db.statistics()
+      await db.forget(other,picks)
+      assert.deepEqual(await db.statistics(),after)
+      await db.pool.query(`CREATE FUNCTION deny_deletion() RETURNS trigger AS $$
+        BEGIN RAISE EXCEPTION 'simulated'; END; $$ LANGUAGE plpgsql;
+        CREATE TRIGGER deny_deletion BEFORE DELETE ON normal_v1.choice_totals
+        FOR EACH ROW EXECUTE FUNCTION deny_deletion()`)
+      assert.equal((await call(record,'DELETE',token,{picks})).code,503)
+      assert.equal((await db.readRecord(token)).linked,true)
+      assert.deepEqual(await db.statistics(),after)
+      await db.pool.query('DROP TRIGGER deny_deletion ON normal_v1.choice_totals')
+      await db.forget(token,picks)
+      assert.deepEqual(await db.statistics(),before)
+    })
+    await t.test('concurrent linking, renewal and deletion never leave duplicate or orphan votes', async () => {
+      const before = await db.statistics()
+      const token = random(), picks = {promise:4,correct:2}, salt = random()
+      await db.saveRecord(token,randomBytes(64),commit(salt,picks))
+      const writes = await Promise.all(Array.from({length:5},()=>db.submitVote({browser:random(),picks,salt},token)))
+      assert.equal(writes.filter(result=>result.counted).length,1)
+      await Promise.all([db.renewRecord(token), db.forget(token,picks), db.renewRecord(token)])
+      assert.equal(await db.readRecord(token),undefined)
+      assert.deepEqual(await db.statistics(),before)
+      const next = random()
+      await db.saveRecord(next,randomBytes(64),commit(salt,picks))
+      await Promise.all([db.forget(next,picks),db.submitVote({browser:random(),picks,salt},next)])
+      assert.equal(await db.readRecord(next),undefined)
+      assert.deepEqual(await db.statistics(),before)
+    })
+    await t.test('expiration, scheduled cleanup and capacity eviction retain aggregate votes', async () => {
+      const token = random(), picks = {correct:3}, salt = random()
+      await db.saveRecord(token,randomBytes(64),commit(salt,picks))
+      await db.submitVote({browser:random(),picks,salt},token)
+      const after = await db.statistics()
+      await db.pool.query("UPDATE normal_v1.records SET expires=now()-interval '1 second' WHERE token=$1",[hash(token)])
+      assert.equal((await call(record,'GET',token)).code,404)
+      assert.equal((await call(record,'PATCH',token)).code,404)
+      const expiredDeletion = await call(record,'DELETE',token,{picks})
+      assert.equal(expiredDeletion.code,204)
+      assert.equal(expiredDeletion.headers['X-Record-Deletion'],'absent')
+      assert.equal((await db.pool.query('SELECT seq FROM normal_v1.records WHERE token=$1',[hash(token)])).rowCount,0)
+      assert.equal((await call(contribute,'POST',token,{browser:random(),picks,salt})).code,404)
+      process.env.CRON_SECRET = random()
+      assert.equal((await call(cleanup,'GET',random())).code,401)
+      assert.equal((await call(cleanup,'GET',process.env.CRON_SECRET)).code,204)
+      assert.equal((await db.pool.query('SELECT * FROM normal_v1.records WHERE token=$1',[hash(token)])).rowCount,0)
+      assert.deepEqual(await db.statistics(),after)
+      const oldest = random()
+      await db.saveRecord(oldest,randomBytes(64),commit(salt,picks))
+      await db.submitVote({browser:random(),picks,salt},oldest)
+      const beforeTrim = await db.statistics()
+      for (let i=0;i<3;i++) await db.saveRecord(random(),randomBytes(64))
+      assert.equal(await db.readRecord(oldest),undefined)
+      assert.deepEqual(await db.statistics(),beforeTrim)
+    })
+    await t.test('real vault can renew and delete a linked record on a second device with only a backup key', async t => {
+      const vault = await import('../lib/vault.mjs')
+      const before = await db.statistics()
+      const original = Object.getOwnPropertyDescriptor(globalThis,'localStorage')
+      const browserA = new Map(), browserB = new Map()
+      let local = browserA
+      Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+        getItem:key=>local.get(key) ?? null, setItem:(key,value)=>local.set(key,String(value)),
+        removeItem:key=>local.delete(key),
+      }})
+      t.after(()=>{
+        if (original) Object.defineProperty(globalThis,'localStorage',original)
+        else delete globalThis.localStorage
+      })
+      const requests = []
+      t.mock.method(globalThis,'fetch',async (path,options) => {
+        const url = new URL(path,'http://localhost')
+        const handler = {'/api/record':record,'/api/contribute':contribute}[url.pathname]
+        assert.ok(handler)
+        const headers = Object.fromEntries(new Headers(options.headers))
+        const body = options.body && JSON.parse(options.body)
+        requests.push({method:options.method,headers,body})
+        const response = await call(handler,options.method,null,body,Object.fromEntries(url.searchParams),headers)
+        return new Response(JSON.stringify(response.body),{status:response.code})
+      })
+      const answers = {correct:{choice:1,note:'private text'},promise:{choice:0},repair:{choice:3}}
+      const saved = await vault.archive(answers,'choice')
+      assert.deepEqual(Object.keys(requests.at(-1).body).sort(),['commitment','payload'])
+      assert.equal(requests.at(-1).body.commitment,commit(saved.salt,saved.picks))
+      assert.ok(!JSON.stringify(requests).includes(saved.salt))
+      assert.deepEqual(await vault.contribute(answers,saved),{counted:true})
+      assert.equal((await db.statistics()).versionProgress,before.versionProgress+1)
+      local = browserB
+      assert.equal(vault.getKeys().length,0)
+      assert.equal((await vault.restore(saved.key)).answers.correct.note,'private text')
+      assert.equal((await vault.metadata(saved.key)).linked,true)
+      assert.equal((await vault.renew(saved.key)).created,saved.created)
+      await vault.remove(saved.key)
+      assert.deepEqual(requests.at(-1).body,{picks:{correct:1,promise:0,repair:3}})
+      assert.deepEqual(await db.statistics(),before)
+      assert.equal(vault.getKeys().length,0)
+      local = browserA
+      assert.equal(vault.contributed(),true)
+      await assert.rejects(vault.metadata(saved.key),vault.MissingRecordError)
+      assert.equal(vault.getKeys().length,0)
+      const unlinked = await vault.archive(answers,'choice')
+      await vault.remove(unlinked.key)
+      assert.equal(requests.at(-1).body,undefined)
+      const wire = JSON.stringify(requests)
+      for (const secret of [saved.key,unlinked.key,'private text']) assert.ok(!wire.includes(secret))
+    })
   } finally { await db.pool.end() }
+})
+
+test('active criteria match the immutable v2 counter definitions; use a new version for scoring changes', async () => {
+  const {v2Rules,v2Joint} = await import('../server/db.mjs')
+  assert.equal(currentJoint,v2Joint)
+  assert.deepEqual(conditions.map(q=>q.id).sort(),Object.keys(v2Rules).sort())
+  for (const q of conditions) {
+    assert.ok(Object.isFrozen(v2Rules[q.id]))
+    const observed = q.options.map((_,choice)=>classify({promise:{choice:0},[q.id]:{choice}})[q.id])
+    assert.deepEqual(observed,v2Rules[q.id],q.id)
+  }
 })
